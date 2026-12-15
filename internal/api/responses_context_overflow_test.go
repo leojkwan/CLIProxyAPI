@@ -1,0 +1,123 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/MoeForge/moego/ojson"
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/openai"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+)
+
+type contextOverflowExecutor struct {
+	mockServerStreamingCaptureExecutor
+}
+type contextOverflowError struct{}
+
+func (contextOverflowError) StatusCode() int { return http.StatusBadRequest }
+func (contextOverflowError) Error() string {
+	return `{"error":{"code":"context_too_large","message":"Your input exceeds the context window of this model.","type":"invalid_request_error"}}`
+}
+
+func (*contextOverflowExecutor) ExecuteStream(context.Context, *auth.Auth, executor.Request, executor.Options) (*executor.StreamResult, error) {
+	chunks := make(chan executor.StreamChunk, 3)
+	chunks <- executor.StreamChunk{Payload: []byte("data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n")}
+	chunks <- executor.StreamChunk{Payload: []byte("data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r\"}}\n\n")}
+	chunks <- executor.StreamChunk{Err: contextOverflowError{}}
+	close(chunks)
+	return &executor.StreamResult{Chunks: chunks}, nil
+}
+
+func TestResponsesContextOverflowAfterProgress(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := auth.NewManager(nil, nil, nil)
+	ex := &contextOverflowExecutor{}
+	mgr.RegisterExecutor(ex)
+	a := &auth.Auth{ID: "synthetic-overflow", Provider: ex.Identifier(), Status: auth.StatusActive}
+	if _, err := mgr.Register(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	registry.GetGlobalRegistry().RegisterClient(a.ID, a.Provider, []*registry.ModelInfo{{ID: "synthetic-overflow"}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(a.ID) })
+
+	h := openai.NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, mgr))
+	for _, tc := range []struct {
+		name, client, encoding, event, errorPath string
+	}{
+		{"t3", "T3 Code/0.177.1", "zstd", "error", "error"},
+		{"codex", "codex_cli_rs/0.177.1", "gzip", "response.failed", "response.error"},
+		{"identity", "T3 Code/0.177.1", "", "error", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			router := gin.New()
+			router.Use(middleware.RequestLoggingMiddleware(logging.NewFileRequestLogger(false, dir, "", 10)))
+			router.Use(responseCompressionMiddleware(&config.Config{}))
+			router.POST("/v1/responses", h.Responses)
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"synthetic-overflow","stream":true,"input":"test"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", tc.client)
+			req.Header.Set("Accept-Encoding", tc.encoding)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			encoding := rec.Header().Get("Content-Encoding")
+			if rec.Code != http.StatusOK || encoding != tc.encoding {
+				t.Fatalf("status=%d encoding=%q", rec.Code, encoding)
+			}
+			body := compressionTestBody(t, encoding, rec.Body.Bytes())
+			progress, errorData, ok := strings.Cut(string(body), "event: "+tc.event+"\ndata: ")
+			if !ok || !strings.Contains(progress, "response.in_progress") || strings.Contains(string(body), "response.completed") {
+				t.Fatalf("missing terminal failure after progress: %s", body)
+			}
+			payload := strings.TrimSpace(errorData)
+			if !ojson.Valid(payload) || ojson.Get(payload, "type").String() != tc.event || ojson.Get(payload, tc.errorPath+".code").String() != "context_length_exceeded" || ojson.Get(payload, "sequence_number").Int() != 2 {
+				t.Fatalf("unexpected terminal payload: %s", payload)
+			}
+			logs, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			if err != nil || len(logs) != 1 {
+				t.Fatalf("log files: %d, %v", len(logs), err)
+			}
+			logBody, err := os.ReadFile(logs[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(logBody, []byte("HTTP Status: 400")) || !bytes.Contains(logBody, []byte("context_too_large")) || bytes.Contains(logBody, []byte("DECOMPRESSION ERROR")) {
+				t.Error("expected the original API rejection and no partial frame decode")
+			}
+			if encoding == "" && !bytes.Contains(logBody, []byte("context_length_exceeded")) {
+				t.Error("missing readable uncompressed response suffix")
+			}
+		})
+	}
+}
+
+func TestResponsesStreamContextCodes(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"top level", `{"code":"context_too_large","message":"full"}`, "context_length_exceeded"},
+		{"nested", `{"response":{"error":{"code":"context_too_large","message":"full"}}}`, "context_length_exceeded"},
+		{"canonical", `{"error":{"code":"context_length_exceeded","message":"full"}}`, "context_length_exceeded"},
+		{"unrelated", `{"error":{"code":"other","message":"context_too_large"}}`, "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := handlers.BuildOpenAIResponsesStreamErrorChunk(http.StatusBadRequest, tc.input, 7)
+			failed := handlers.BuildOpenAIResponsesStreamFailedChunk(http.StatusBadRequest, tc.input, 7)
+			if ojson.GetBytesNoCopy(plain, "error.code").String() != tc.want || ojson.GetBytesNoCopy(failed, "response.error.code").String() != tc.want {
+				t.Fatalf("expected code %s, got %s and %s", tc.want, plain, failed)
+			}
+		})
+	}
+}
