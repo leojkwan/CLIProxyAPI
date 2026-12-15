@@ -682,6 +682,11 @@ func (w *ResponseWriterWrapper) extractResponseBody(c *gin.Context) []byte {
 	if w.body == nil || w.body.Len() == 0 {
 		return nil
 	}
+	// Error-only capture can start after the compressor sent its frame header.
+	// Keep the structured API error, but never decode a suffix as a whole body.
+	if w.logOnErrorOnly && w.ResponseWriter != nil && w.Size() > w.body.Len() && w.Header().Get("Content-Encoding") != "" {
+		return nil
+	}
 	return bytes.Clone(w.body.Bytes())
 }
 

@@ -154,6 +154,11 @@ func BuildOpenAIResponsesStreamErrorChunk(status int, errText string, sequenceNu
 }
 
 func applyOpenAIResponsesNestedErrorCode(errorDetail map[string]any) map[string]any {
+	// The executor uses context_too_large for routing. Responses clients recognize
+	// context_length_exceeded on both error and response.failed events.
+	if errorDetail["code"] == "context_too_large" {
+		errorDetail["code"] = "context_length_exceeded"
+	}
 	if existing, ok := errorDetail["code"]; ok && existing != nil && strings.TrimSpace(fmt.Sprint(existing)) != "" {
 		return errorDetail
 	}
@@ -205,7 +210,7 @@ func openAIResponsesStreamErrorDetail(status int, errText, code, message string)
 			detail["param"] = paramVal
 		}
 	}
-	return detail
+	return applyOpenAIResponsesNestedErrorCode(detail)
 }
 
 func openAIResponsesStreamFailedErrorDetail(status int, errText, code, message string) map[string]any {
