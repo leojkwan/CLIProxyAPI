@@ -199,7 +199,7 @@ func openAIResponsesPolicyFallbackMessage(code string) string {
 // The executor uses context_too_large for routing. Responses clients recognize
 // context_length_exceeded on both error and response.failed events.
 func responsesClientErrorCode(code string) string {
-	if code == "context_too_large" {
+	if strings.EqualFold(strings.TrimSpace(code), "context_too_large") {
 		return "context_length_exceeded"
 	}
 	return code
