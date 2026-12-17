@@ -148,7 +148,7 @@ func populateOpenAIResponsesStreamErrorChunkDoc(doc *ojson.Doc, errorPath string
 			hasTopLevelCode := false
 			if codeNode := root.Get("code"); codeNode.Exists() && codeNode.Type != ojson.Null {
 				if c := strings.TrimSpace(codeNode.String()); c != "" {
-					code = c
+					code = responsesClientErrorCode(c)
 					hasTopLevelCode = true
 				}
 			}
@@ -196,9 +196,22 @@ func openAIResponsesPolicyFallbackMessage(code string) string {
 	}
 }
 
+// The executor uses context_too_large for routing. Responses clients recognize
+// context_length_exceeded on both error and response.failed events.
+func responsesClientErrorCode(code string) string {
+	if strings.EqualFold(strings.TrimSpace(code), "context_too_large") {
+		return "context_length_exceeded"
+	}
+	return code
+}
+
 func applyOpenAIResponsesNestedErrorCodeDoc(doc *ojson.Doc, errorPath string) {
 	if codeNode := doc.Get(errorPath + ".code"); codeNode.Exists() && codeNode.Type != ojson.Null {
 		if code := strings.TrimSpace(codeNode.String()); code != "" {
+			if clientCode := responsesClientErrorCode(code); clientCode != code {
+				code = clientCode
+				_ = doc.Set(errorPath+".code", code)
+			}
 			if strings.TrimSpace(doc.Get(errorPath+".message").String()) == "" {
 				fallback := openAIResponsesPolicyFallbackMessage(code)
 				if fallback == "" {

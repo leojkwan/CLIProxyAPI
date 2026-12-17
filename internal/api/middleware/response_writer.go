@@ -51,6 +51,7 @@ type ResponseWriterWrapper struct {
 	statusCode          int                         // statusCode stores the HTTP status code of the response.
 	headers             map[string][]string         // headers stores the response headers.
 	logOnErrorOnly      bool                        // logOnErrorOnly enables logging only when an error response is detected.
+	bodySkippedPrefix   bool                        // bodySkippedPrefix reports whether any non-empty response write occurred before buffering began.
 	deferredAPICapture  *logging.DeferredAPICapture // deferredAPICapture retains bounded upstream request/response attempts for error logs.
 	hijacked            bool                        // hijacked reports whether the underlying connection was hijacked.
 	panicked            bool                        // panicked records whether a handler panicked (even after committing a 2xx response).
@@ -123,6 +124,8 @@ func (w *ResponseWriterWrapper) Write(data []byte) (int, error) {
 
 	if w.shouldBufferResponseBody() {
 		w.body.Write(data)
+	} else if len(data) > 0 {
+		w.bodySkippedPrefix = true
 	}
 
 	return n, err
@@ -210,6 +213,8 @@ func (w *ResponseWriterWrapper) WriteString(data string) (int, error) {
 
 	if w.shouldBufferResponseBody() {
 		w.body.WriteString(data)
+	} else if len(data) > 0 {
+		w.bodySkippedPrefix = true
 	}
 	return n, err
 }
@@ -692,7 +697,28 @@ func (w *ResponseWriterWrapper) extractResponseBody(c *gin.Context) []byte {
 	if w.body == nil || w.body.Len() == 0 {
 		return nil
 	}
+	// Error-only capture can start after the compressor sent its frame header.
+	// Keep the structured API error, but never decode a suffix as a whole body.
+	if w.logOnErrorOnly && (w.bodySkippedPrefix || (w.ResponseWriter != nil && w.Size() > w.body.Len())) && w.hasCompressedContentEncoding() {
+		return nil
+	}
 	return bytes.Clone(w.body.Bytes())
+}
+
+func (w *ResponseWriterWrapper) hasCompressedContentEncoding() bool {
+	encoding := ""
+	if w.ResponseWriter != nil {
+		encoding = strings.TrimSpace(w.Header().Get("Content-Encoding"))
+	}
+	if encoding == "" {
+		for key, values := range w.headers {
+			if strings.EqualFold(key, "Content-Encoding") && len(values) > 0 {
+				encoding = strings.TrimSpace(values[0])
+				break
+			}
+		}
+	}
+	return encoding != "" && !strings.EqualFold(encoding, "identity")
 }
 
 func (w *ResponseWriterWrapper) extractWebsocketTimeline(c *gin.Context) []byte {
