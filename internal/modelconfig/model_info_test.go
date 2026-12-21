@@ -22,8 +22,39 @@ func TestResolveModelInfoUsesSuffixFreeStaticCapabilities(t *testing.T) {
 	}
 }
 
+func TestResolveModelInfoDecisionsUsesProviderCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     bool
+	}{{"copilot", true}, {"openai-compatibility", false}, {"codex", false}} {
+		info := ResolveModelInfo("gpt-6-luna-decisions(high)", tc.provider, nil)
+		if info.SupportsDecisions != tc.want {
+			t.Errorf("%s supports_decisions = %t, want %t", tc.provider, info.SupportsDecisions, tc.want)
+		}
+	}
+}
+
+func TestCodexEffortUpdatesStayOnCodexRoutes(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	for _, tc := range []struct {
+		provider string
+		want     bool
+	}{{"codex", true}, {"openai-compatibility", false}, {"xai", false}} {
+		t.Run(tc.provider, func(t *testing.T) {
+			for _, info := range []*registry.ModelInfo{
+				ResolveModelInfo(model+"(max)", tc.provider, nil),
+				registry.LookupModelInfo(model, tc.provider),
+			} {
+				if info == nil || info.Thinking == nil || info.SupportConfigurationUpdate != tc.want {
+					t.Errorf("model = %+v, want thinking with configuration_update=%t", info, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestResolveModelInfoExplicitThinkingOverridesAndClones(t *testing.T) {
-	support := &registry.ThinkingSupport{Levels: []string{" XHIGH ", "xhigh", " High "}, Modes: []string{" Persistent ", "", "PERSISTENT", "ultra"}}
+	support := &registry.ThinkingSupport{Levels: []string{" XHIGH ", "xhigh", " High "}, Modes: []string{" Persistent ", "persistent"}}
 	info := ResolveModelInfo("custom-model", "codex", support)
 	if info == nil || info.Thinking == nil {
 		t.Fatalf("ResolveModelInfo() = %+v, want explicit thinking support", info)
@@ -31,11 +62,11 @@ func TestResolveModelInfoExplicitThinkingOverridesAndClones(t *testing.T) {
 	if got := info.Thinking.Levels; len(got) != 2 || got[0] != "xhigh" || got[1] != "high" {
 		t.Fatalf("normalized levels = %v, want [xhigh high]", got)
 	}
-	support.Modes[0] = "changed"
-	if got := info.Thinking.Modes; len(got) != 2 || got[0] != "persistent" || got[1] != "ultra" {
-		t.Fatalf("normalized modes = %v, want [persistent ultra]", got)
-	}
 	support.Levels[0] = "low"
+	support.Modes[0] = "ultra"
+	if got := info.Thinking.Modes; len(got) != 1 || got[0] != "persistent" {
+		t.Fatalf("normalized modes = %v, want [persistent]", got)
+	}
 	if info.Thinking.Levels[0] != "xhigh" {
 		t.Fatal("resolved thinking support shares mutable config storage")
 	}

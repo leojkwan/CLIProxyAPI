@@ -19,6 +19,10 @@ func ResolveModelInfo(name, modelType string, support *registry.ThinkingSupport)
 	}
 	info.ID = trimmedName
 	info.Type = strings.TrimSpace(modelType)
+	// An endpoint belongs to its provider even when several providers use the same model ID.
+	route := registry.LookupStaticModelInfoByChannel(baseName, info.Type)
+	info.SupportsDecisions = route != nil && route.SupportsDecisions
+	info.SupportConfigurationUpdate = route != nil && route.SupportConfigurationUpdate
 	if support != nil {
 		normalized := NormalizeThinkingSupport(support)
 		// Configured levels replace the catalog entry, but the way a known model
@@ -38,14 +42,32 @@ func NormalizeThinkingSupport(raw *registry.ThinkingSupport) *registry.ThinkingS
 		return nil
 	}
 	normalized := *raw
-	normalized.Levels = normalizeNames(raw.Levels)
-	normalized.Modes = normalizeNames(raw.Modes)
-	for _, level := range normalized.Levels {
+	normalized.Levels = nil
+	seen := make(map[string]struct{}, len(raw.Levels))
+	for _, value := range raw.Levels {
+		level := strings.ToLower(strings.TrimSpace(value))
+		if level == "" {
+			continue
+		}
 		switch level {
 		case "none":
 			normalized.ZeroAllowed = true
 		case "auto":
 			normalized.DynamicAllowed = true
+		}
+		if _, exists := seen[level]; exists {
+			continue
+		}
+		seen[level] = struct{}{}
+		normalized.Levels = append(normalized.Levels, level)
+	}
+	normalized.Modes = nil
+	clear(seen)
+	for _, value := range raw.Modes {
+		mode := strings.ToLower(strings.TrimSpace(value))
+		if _, exists := seen[mode]; mode != "" && !exists {
+			seen[mode] = struct{}{}
+			normalized.Modes = append(normalized.Modes, mode)
 		}
 	}
 	return &normalized

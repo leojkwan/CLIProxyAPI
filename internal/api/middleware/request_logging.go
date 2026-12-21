@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -235,7 +236,7 @@ func (c *deferredRequestBodyCapture) Read(payload []byte) (int, error) {
 			} else if writtenBuf != len(buffered) {
 				c.captureErr = io.ErrShortWrite
 			}
-			c.memBuf.Reset()
+			c.memBuf = bytes.Buffer{}
 			if c.captureErr != nil {
 				if errClose := c.file.Close(); errClose != nil {
 					c.captureErr = fmt.Errorf("%v; close capture file: %w", c.captureErr, errClose)
@@ -346,7 +347,7 @@ func (c *deferredRequestBodyCapture) Cleanup() {
 	if errFinish := c.Finish(); errFinish != nil {
 		log.WithError(errFinish).Warn("failed to finish deferred request body capture")
 	}
-	c.memBuf.Reset()
+	c.memBuf = bytes.Buffer{}
 	if c.source == nil {
 		return
 	}
@@ -492,11 +493,48 @@ func decodeCapturedRequestBodyForLogWithLimit(raw []byte, encoding string, limit
 				}
 				return append(body, "[DECOMPRESSED REQUEST BODY TRUNCATED]"...)
 			}
+		case "gzip", "x-gzip":
+			decoded, truncated, errDecode := decodeCapturedGzipRequestBodyWithLimit(body, limit)
+			if errDecode != nil {
+				return raw
+			}
+			body = decoded
+			if truncated {
+				if len(body) > 0 && !bytes.HasSuffix(body, []byte("\n")) {
+					body = append(body, '\n')
+				}
+				return append(body, "[DECOMPRESSED REQUEST BODY TRUNCATED]"...)
+			}
 		default:
 			return raw
 		}
 	}
 	return body
+}
+
+func decodeCapturedGzipRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bool, error) {
+	gzReader, errNewReader := gzip.NewReader(bytes.NewReader(raw))
+	if errNewReader != nil {
+		return nil, false, fmt.Errorf("failed to create gzip request decoder: %w", errNewReader)
+	}
+	defer func() {
+		if errClose := gzReader.Close(); errClose != nil {
+			log.Warnf("failed to close gzip request decoder for request log: %v", errClose)
+		}
+	}()
+
+	var reader io.Reader = gzReader
+	if limit > 0 && limit < math.MaxInt64 {
+		reader = io.LimitReader(gzReader, limit+1)
+	}
+	decoded, errRead := io.ReadAll(reader)
+	if errRead != nil {
+		return nil, false, fmt.Errorf("failed to decode gzip request body: %w", errRead)
+	}
+	if int64(len(decoded)) > limit {
+		return decoded[:limit], true, nil
+	}
+	return decoded, false, nil
 }
 
 func decodeCapturedZstdRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bool, error) {
@@ -522,9 +560,12 @@ func decodeCapturedZstdRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bo
 }
 
 // shouldLogRequest determines whether the request should be logged.
-// It skips management endpoints to avoid leaking secrets but allows
-// all other routes, including module-provided ones, to honor request-log.
+// Skip management endpoints and media uploads to avoid leaking sensitive data.
 func shouldLogRequest(path string) bool {
+	// Never spool uploaded media, including on malformed multipart requests.
+	if path == "/v1/files" {
+		return false
+	}
 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") || strings.HasPrefix(path, "/management") {
 		return false
 	}

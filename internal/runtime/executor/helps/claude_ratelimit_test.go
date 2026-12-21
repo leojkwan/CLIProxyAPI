@@ -588,3 +588,20 @@ func TestFableOnlyRejectionWithout5hHeadersStaysModelScoped_Issue7197(t *testing
 		t.Fatalf("cooldown = %v, want at least the provider Retry-After", *got)
 	}
 }
+
+func TestFableSpendCapKeepsExplicitWindowReset(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	headers := http.Header{
+		"Anthropic-Ratelimit-Unified-Status":                  {"rejected"},
+		"Anthropic-Ratelimit-Unified-5h-Status":               {"allowed"},
+		"Anthropic-Ratelimit-Unified-7d-Status":               {"allowed"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Status":            {"rejected"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Utilization":       {"1.02"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Reset":             {strconv.FormatInt(now.Add(time.Hour).Unix(), 10)},
+		"Anthropic-Ratelimit-Unified-Overage-Disabled-Reason": {"org_spend_cap_reached"},
+		"Retry-After": {"97273"},
+	}
+	if got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0); got == nil || *got != time.Hour {
+		t.Fatalf("want Fable reset in one hour, got %v", got)
+	}
+}
