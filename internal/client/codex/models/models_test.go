@@ -2043,3 +2043,36 @@ func TestCodexPickerEffortsRoundTripThroughNativeResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexPickerUsesRegisteredModesInsteadOfTemplateEfforts(t *testing.T) {
+	const id = "gpt-6.3-astra"
+	reg := registry.GetGlobalRegistry()
+	for _, updates := range []bool{true, false} {
+		t.Run(fmt.Sprintf("updates=%t", updates), func(t *testing.T) {
+			reg.RegisterClient(t.Name(), "codex", []*registry.ModelInfo{{
+				ID: id, MetadataModelID: "gpt-6-astra", SupportConfigurationUpdate: updates,
+				Thinking: &registry.ThinkingSupport{Levels: []string{"high"}, Modes: []string{"ultra", "persistent"}},
+			}})
+			t.Cleanup(func() { reg.UnregisterClient(t.Name()) })
+			resp := BuildResponseForClient(reg.GetAvailableModels("openai"), reg.GetModelProviders, false, "0.177.1")
+			for _, model := range resp["models"].([]map[string]any) {
+				if stringModelValue(model, "slug") != id {
+					continue
+				}
+				want := []string{"high"}
+				if updates {
+					want = append(want, "persistent")
+				}
+				var got []string
+				for _, item := range model["supported_reasoning_levels"].([]any) {
+					got = append(got, stringModelValue(item.(map[string]any), "effort"))
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("offered %v, want %v", got, want)
+				}
+				return
+			}
+			t.Fatal("registered Astra missing from picker")
+		})
+	}
+}
