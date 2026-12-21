@@ -36,6 +36,9 @@ import (
 //   - Level-only model + Budget config → Budget converted to Level
 //   - Hybrid model → preserve original format
 func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFormat, toFormat string, fromSuffix bool) (*ThinkingConfig, error) {
+	if config.Mode == ModeLevel && isDisabledEffort(string(config.Level)) {
+		return nil, disabledEffortError()
+	}
 	fromFormat, toFormat = strings.ToLower(strings.TrimSpace(fromFormat)), strings.ToLower(strings.TrimSpace(toFormat))
 	model := "unknown"
 	support := (*registry.ThinkingSupport)(nil)

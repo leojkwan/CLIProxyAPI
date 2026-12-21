@@ -5455,3 +5455,17 @@ func TestRegisterModelsStaticModelsRegistrationsMergeAndSharedProviderUnload(t *
 		t.Fatalf("alpha-only models after unloading alpha = %#v, want empty", alphaOnlyAfterUnload)
 	}
 }
+
+func TestPluginThinkingModesAreIndependent(t *testing.T) {
+	support := &pluginapi.ThinkingSupport{Modes: []string{"persistent"}}
+	info := pluginModelInfoToRegistryModelInfo(pluginapi.ModelInfo{Thinking: support})
+	cloned := cloneRegistryModels([]*registry.ModelInfo{info})[0]
+	back := registryModelInfoToPluginModelInfo(cloned)
+	support.Modes[0] = "changed"
+	for _, modes := range [][]string{info.Thinking.Modes, cloned.Thinking.Modes, back.Thinking.Modes} {
+		if len(modes) != 1 || modes[0] != "persistent" {
+			t.Fatalf("copied modes = %v, want [persistent]", modes)
+		}
+		modes[0] = "changed"
+	}
+}

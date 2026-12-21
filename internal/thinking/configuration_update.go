@@ -56,32 +56,69 @@ func extractConfigurationUpdateConfigFromInput(input ojson.Result) ThinkingConfi
 	}
 }
 
-// normalizeNativeResponsesEffortDoc validates each effort without collapsing the
-// baseline or update timeline. A valid model suffix replaces the baseline later.
-func normalizeNativeResponsesEffortDoc(doc *ojson.Doc, docValid bool, modelInfo *registry.ModelInfo, applier ProviderApplier, fromFormat, toFormat string, skipBaseline bool) (bool, error) {
-	if doc == nil || !docValid || IsUserDefinedModel(modelInfo) || modelInfo.Thinking == nil || len(modelInfo.Thinking.Levels) == 0 {
-		return false, nil
-	}
+// SupportsCodexPersistent is shared by the picker and native Responses validation.
+func SupportsCodexPersistent(modelID string, support *registry.ThinkingSupport) bool {
+	return modelID == "gpt-6.3-astra" && support != nil && HasLevel(support.Modes, "persistent")
+}
 
-	var paths []string
-	if !skipBaseline {
-		paths = append(paths, "reasoning.effort")
+func isDisabledEffort(value string) bool {
+	return strings.EqualFold(strings.TrimSpace(value), "disabled")
+}
+
+func disabledEffortError() error {
+	return NewThinkingError(ErrLevelNotSupported, `level "disabled" is reserved for native Codex Responses with Astra Persistent`)
+}
+
+// Check the reserved wire value before stripping updates or passing through
+// models without level metadata. Only collect paths needed for normalization.
+func responsesEffortPaths(get func(string) ojson.Result, allowPersistent bool, levels []string) ([]string, error) {
+	if isDisabledEffort(get("reasoning_effort").String()) {
+		return nil, disabledEffortError()
 	}
-	if input := doc.Get("input"); input.IsArray() {
+	var paths []string
+	check := func(value ojson.Result, index ojson.Result) bool {
+		if value.Type != ojson.String {
+			return true
+		}
+		effort := value.String()
+		if isDisabledEffort(effort) {
+			return allowPersistent && effort == "disabled"
+		}
+		if len(levels) > 0 && strings.TrimSpace(effort) != "" && !HasLevel(levels, effort) {
+			path := "reasoning.effort"
+			if index.Exists() {
+				path = "input." + strconv.FormatInt(index.Int(), 10) + "." + path
+			}
+			paths = append(paths, path)
+		}
+		return true
+	}
+	if !check(get("reasoning.effort"), ojson.Result{}) {
+		return nil, disabledEffortError()
+	}
+	if input := get("input"); input.IsArray() {
+		valid := true
 		input.ForEach(func(index, item ojson.Result) bool {
 			if item.Get("type").String() == "configuration_update" {
-				paths = append(paths, "input."+strconv.FormatInt(index.Int(), 10)+".reasoning.effort")
+				valid = check(item.Get("reasoning.effort"), index)
 			}
-			return true
+			return valid
 		})
+		if !valid {
+			return nil, disabledEffortError()
+		}
 	}
+	return paths, nil
+}
 
+// A valid model suffix replaces the baseline later.
+func normalizeNativeResponsesEffortDoc(doc *ojson.Doc, paths []string, modelInfo *registry.ModelInfo, applier ProviderApplier, fromFormat, toFormat string, skipBaseline bool) (bool, error) {
 	modified := false
 	for _, path := range paths {
-		effort := doc.Get(path)
-		if effort.Type != ojson.String || strings.TrimSpace(effort.String()) == "" || HasLevel(modelInfo.Thinking.Levels, effort.String()) {
+		if skipBaseline && path == "reasoning.effort" {
 			continue
 		}
+		effort := doc.Get(path)
 		config := ThinkingConfig{Mode: ModeLevel, Level: ThinkingLevel(strings.ToLower(strings.TrimSpace(effort.String())))}
 		validated, errValidate := ValidateConfig(config, modelInfo, fromFormat, toFormat, false)
 		if errValidate != nil {

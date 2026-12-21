@@ -244,6 +244,8 @@ type ThinkingSupport struct {
 	DisableType string
 	// Levels lists supported named reasoning levels.
 	Levels []string
+	// Modes lists model-specific reasoning modes, separate from wire effort levels.
+	Modes []string
 }
 
 // HostConfigSummary describes host configuration relevant to plugin providers.

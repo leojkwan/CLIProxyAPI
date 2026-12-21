@@ -10,6 +10,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 )
 
 type codexClientModelsPayload struct {
@@ -125,6 +126,7 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 
 		if template, ok := templates[metadataID]; ok {
 			entry := cloneCodexClientModelMap(template)
+			sanitizeCodexClientReasoningMetadata(entry, clientVersion)
 			entry["slug"] = id
 			info := registry.LookupModelInfo(id)
 			applyCodexClientModelCapabilities(entry, id, metadataID, info, providersForModel, clientVersion)
@@ -134,12 +136,11 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 			applyCodexClientMaxContextLengthOverride(entry, model)
 			applyCodexClientMaxTokens(entry, model)
 			if thinkingSupport := codexClientThinkingSupport(model); thinkingSupport != nil {
-				applyCodexClientThinkingMetadata(entry, thinkingSupport, clientVersion)
+				applyCodexClientThinkingMetadata(entry, info, thinkingSupport, clientVersion)
 			}
 			applyCodexClientProviderCapabilities(entry, id, providersForModel)
 			applyCodexClientSearchToolSupport(entry, id, true, searchToolProvidersForModel, toolSearchCapabilityForModel)
 			applyCPAWebSearchCapability(entry, id, webSearchCapabilityForModel, clientVersion)
-			sanitizeCodexClientReasoningMetadata(entry, clientVersion)
 			applyCodexClientVisibilityOverride(entry, id)
 			if optimizeMultiAgentV2 {
 				entry["multi_agent_version"] = "v2"
@@ -151,11 +152,11 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 		}
 
 		entry := cloneCodexClientModelMap(defaultTemplate)
+		sanitizeCodexClientReasoningMetadata(entry, clientVersion)
 		applyCodexClientModelMetadata(entry, id, model, optimizeMultiAgentV2, clientVersion)
 		applyCodexClientMaxTokens(entry, model)
 		applyCodexClientSearchToolSupport(entry, id, false, searchToolProvidersForModel, toolSearchCapabilityForModel)
 		applyCPAWebSearchCapability(entry, id, webSearchCapabilityForModel, clientVersion)
-		sanitizeCodexClientReasoningMetadata(entry, clientVersion)
 		applyCodexClientVisibilityOverride(entry, id)
 		applyCodexClientDevinDisplayName(entry, id, model, providersForModel)
 		applyCodexClientApplyPatchCapability(entry, id, applyPatchCapabilityForModel)
@@ -474,7 +475,7 @@ func applyCodexClientModelCapabilities(entry map[string]any, id, metadataID stri
 			}
 		}
 	}
-	if !hasThinkingConstraint && info != nil && info.ExplicitThinking {
+	if !hasThinkingConstraint && info != nil && (info.ExplicitThinking || (info.Thinking != nil && len(info.Thinking.Modes) > 0)) {
 		pThinking := info.Thinking
 		if pThinking == nil {
 			pThinking = &registry.ThinkingSupport{Levels: []string{}}
@@ -483,7 +484,7 @@ func applyCodexClientModelCapabilities(entry map[string]any, id, metadataID stri
 		hasThinkingConstraint = true
 	}
 	if hasThinkingConstraint && constrainedThinking != nil {
-		applyCodexClientThinkingMetadata(entry, constrainedThinking, clientVersion)
+		applyCodexClientThinkingMetadata(entry, info, constrainedThinking, clientVersion)
 	}
 }
 
@@ -509,6 +510,7 @@ func intersectThinkingSupport(a, b *registry.ThinkingSupport) *registry.Thinking
 		ZeroAllowed:    a.ZeroAllowed && b.ZeroAllowed,
 		DynamicAllowed: a.DynamicAllowed && b.DynamicAllowed,
 		Levels:         levels,
+		Modes:          intersectStringSlices(a.Modes, b.Modes),
 	}
 }
 
@@ -685,7 +687,8 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 			thinkingSupport = info.Thinking
 		}
 	}
-	applyCodexClientThinkingMetadata(entry, thinkingSupport, clientVersion)
+	entry["slug"] = id
+	applyCodexClientThinkingMetadata(entry, info, thinkingSupport, clientVersion)
 
 	if maxContextWindow := intModelValue(model, "max_context_length"); maxContextWindow > 0 {
 		contextWindow = maxContextWindow
@@ -698,7 +701,6 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 		description = id
 	}
 
-	entry["slug"] = id
 	entry["display_name"] = displayName
 	entry["description"] = description
 	entry["prefer_websockets"] = false
@@ -809,22 +811,20 @@ func hasImageModality(modalities []any) bool {
 	return false
 }
 
-func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.ThinkingSupport, clientVersion string) {
-	if thinking == nil {
+func applyCodexClientThinkingMetadata(entry map[string]any, info *registry.ModelInfo, support *registry.ThinkingSupport, clientVersion string) {
+	if support == nil {
 		return
 	}
 
-	levels := make([]any, 0, len(thinking.Levels))
+	levels := make([]any, 0, len(support.Levels)+1)
+	seen := make(map[string]bool, len(support.Levels))
 	defaultLevel := ""
-	firstLevel := ""
-	for _, rawLevel := range thinking.Levels {
+	for _, rawLevel := range support.Levels {
 		level := normalizeCodexClientReasoningLevel(rawLevel, clientVersion)
-		if level == "" {
+		if level == "" || seen[level] {
 			continue
 		}
-		if firstLevel == "" {
-			firstLevel = level
-		}
+		seen[level] = true
 		if (defaultLevel == "" && level != "none") || level == "medium" {
 			defaultLevel = level
 		}
@@ -833,16 +833,22 @@ func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.T
 			"description": codexClientReasoningDescription(level),
 		})
 	}
+	// Only Persistent has a separate Codex wire mapping. Ultra must be a level.
+	if (info == nil || info.SupportConfigurationUpdate) && supportsExtendedReasoningLevels(clientVersion) &&
+		thinking.SupportsCodexPersistent(stringModelValue(entry, "slug"), support) {
+		levels = append(levels, map[string]any{
+			"effort":      "persistent",
+			"description": codexClientReasoningDescription("persistent"),
+		})
+	}
+	entry["supported_reasoning_levels"] = levels
 	if len(levels) == 0 {
-		entry["supported_reasoning_levels"] = levels
 		delete(entry, "default_reasoning_level")
 		return
 	}
 	if defaultLevel == "" {
-		defaultLevel = firstLevel
+		defaultLevel = stringModelValue(levels[0].(map[string]any), "effort")
 	}
-
-	entry["supported_reasoning_levels"] = levels
 	entry["default_reasoning_level"] = defaultLevel
 }
 
@@ -899,7 +905,7 @@ func normalizeCodexClientReasoningLevel(rawLevel string, clientVersion string) s
 }
 
 // supportsExtendedReasoningLevels reports whether the given clientVersion supports
-// extended reasoning effort levels ("max" and "ultra"), which require Codex CLI >= 0.144.0.
+// extended reasoning efforts, which require Codex CLI >= 0.144.0.
 // If the version is empty or unparseable, it returns true to preserve modern features.
 func supportsExtendedReasoningLevels(clientVersion string) bool {
 	clientVersion = strings.TrimSpace(clientVersion)
@@ -981,6 +987,8 @@ func codexClientReasoningDescription(level string) string {
 		return "Extra high reasoning depth for complex problems"
 	case "max":
 		return "Maximum available reasoning depth for complex problems"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	default:
 		return level
 	}

@@ -15,3 +15,12 @@ func TestRegistryModelToPluginModelKeepsDisableType(t *testing.T) {
 		t.Fatalf("Thinking = %+v, want DisableType between_tools", got.Thinking)
 	}
 }
+
+func TestRegistryModelToPluginModelClonesModes(t *testing.T) {
+	support := &internalregistry.ThinkingSupport{Modes: []string{"persistent"}}
+	got := registryModelToPluginModel(&internalregistry.ModelInfo{ID: "gpt-6.3-astra", Thinking: support})
+	support.Modes[0] = "changed"
+	if got.Thinking == nil || len(got.Thinking.Modes) != 1 || got.Thinking.Modes[0] != "persistent" {
+		t.Fatalf("Thinking = %+v, want independent persistent mode", got.Thinking)
+	}
+}

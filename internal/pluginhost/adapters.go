@@ -160,6 +160,7 @@ func pluginThinkingSupportToRegistryThinkingSupport(thinking *pluginapi.Thinking
 		DynamicAllowed: thinking.DynamicAllowed,
 		DisableType:    thinking.DisableType,
 		Levels:         cloneStringSlice(thinking.Levels),
+		Modes:          cloneStringSlice(thinking.Modes),
 	}
 }
 
@@ -201,6 +202,7 @@ func registryThinkingSupportToPluginThinkingSupport(thinking *registry.ThinkingS
 		DynamicAllowed: thinking.DynamicAllowed,
 		DisableType:    thinking.DisableType,
 		Levels:         cloneStringSlice(thinking.Levels),
+		Modes:          cloneStringSlice(thinking.Modes),
 	}
 }
 
@@ -228,6 +230,7 @@ func cloneRegistryModels(in []*registry.ModelInfo) []*registry.ModelInfo {
 		if model.Thinking != nil {
 			thinking := *model.Thinking
 			thinking.Levels = cloneStringSlice(model.Thinking.Levels)
+			thinking.Modes = cloneStringSlice(model.Thinking.Modes)
 			copyModel.Thinking = &thinking
 		}
 		out = append(out, &copyModel)

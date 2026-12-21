@@ -3,10 +3,13 @@ package models
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
+	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/codex"
 )
 
 func TestCodexClientModelsResponse_InputModalitiesFromRegistry(t *testing.T) {
@@ -600,6 +603,16 @@ func TestCodexClientModelsResponseDoesNotInheritUnsupportedReasoningLevels(t *te
 		wantEfforts []string
 		wantDefault string
 	}{
+		{
+			name: "other model keeps explicit ultra and filters reserved modes", version: "0.177.1",
+			thinking:    registry.ThinkingSupport{Levels: []string{"high", "ultra"}, Modes: []string{"ultra", "persistent", "disabled"}},
+			wantEfforts: []string{"high", "ultra"}, wantDefault: "high",
+		},
+		{
+			name: "legacy client filters modes", version: "0.143.9",
+			thinking:    registry.ThinkingSupport{Levels: []string{"high"}, Modes: []string{"ultra", "persistent"}},
+			wantEfforts: []string{"high"}, wantDefault: "high",
+		},
 		{name: "modern client", version: "0.144.0", thinking: registry.ThinkingSupport{Levels: []string{"max", "ultra"}}, wantEfforts: []string{"max", "ultra"}, wantDefault: "max"},
 		{name: "legacy client with no compatible level", version: "0.143.9", thinking: registry.ThinkingSupport{Levels: []string{"max", "ultra"}}},
 		{name: "legacy client with one compatible level", version: "0.143.9", thinking: registry.ThinkingSupport{Levels: []string{"high", "max"}}, wantEfforts: []string{"high"}, wantDefault: "high"},
@@ -1981,5 +1994,85 @@ func TestCodexClientModelsResponse_DoesNotAdvertiseImageDetailOriginalForClaudeO
 		if got, ok := entry["supports_image_detail_original"].(bool); !ok || got {
 			t.Errorf("%s supports_image_detail_original = %#v, want false", slug, entry["supports_image_detail_original"])
 		}
+	}
+}
+
+func TestIntersectThinkingSupportKeepsOnlySharedModes(t *testing.T) {
+	got := intersectThinkingSupport(
+		&registry.ThinkingSupport{Modes: []string{"ultra", "persistent"}},
+		&registry.ThinkingSupport{Modes: []string{"ultra"}},
+	)
+	if len(got.Modes) != 1 || got.Modes[0] != "ultra" {
+		t.Fatalf("shared modes = %v, want [ultra]", got.Modes)
+	}
+}
+
+func TestCodexPickerEffortsRoundTripThroughNativeResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		levels, modes, want []string
+	}{
+		{"modes only", []string{"low", "medium", "high", "xhigh", "max"}, []string{"ultra", "persistent"}, []string{"low", "medium", "high", "xhigh", "max", "persistent"}},
+		{"explicit ultra", []string{"high", "ultra"}, []string{"ultra", "persistent"}, []string{"high", "ultra", "persistent"}},
+		{"reserved values listed as levels", []string{"high", "disabled", "persistent"}, nil, []string{"high"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &registry.ModelInfo{
+				ID: "gpt-6.3-astra", SupportConfigurationUpdate: true,
+				Thinking: &registry.ThinkingSupport{Levels: tc.levels, Modes: tc.modes},
+			}
+			resp := BuildResponseForClient([]map[string]any{{"id": info.ID, "thinking": info.Thinking}}, nil, false, "0.177.1")
+			model := resp["models"].([]map[string]any)[0]
+			var offered []string
+			for _, item := range model["supported_reasoning_levels"].([]any) {
+				effort := stringModelValue(item.(map[string]any), "effort")
+				offered = append(offered, effort)
+				wire := effort
+				if effort == "persistent" {
+					wire = "disabled"
+				}
+				body := fmt.Sprintf(`{"reasoning":{"effort":%[1]q},"input":[{"type":"configuration_update","reasoning":{"effort":%[1]q}}]}`, wire)
+				got, err := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, info.ID, "codex", "codex", "codex", info)
+				if err != nil || string(got) != body {
+					t.Errorf("picker effort %q: got %s, error %v, want %s", effort, got, err, body)
+				}
+			}
+			if !slices.Equal(offered, tc.want) {
+				t.Errorf("offered %v, want %v", offered, tc.want)
+			}
+		})
+	}
+}
+
+func TestCodexPickerUsesRegisteredModesInsteadOfTemplateEfforts(t *testing.T) {
+	const id = "gpt-6.3-astra"
+	reg := registry.GetGlobalRegistry()
+	for _, updates := range []bool{true, false} {
+		t.Run(fmt.Sprintf("updates=%t", updates), func(t *testing.T) {
+			reg.RegisterClient(t.Name(), "codex", []*registry.ModelInfo{{
+				ID: id, MetadataModelID: "gpt-6-astra", SupportConfigurationUpdate: updates,
+				Thinking: &registry.ThinkingSupport{Levels: []string{"high"}, Modes: []string{"ultra", "persistent"}},
+			}})
+			t.Cleanup(func() { reg.UnregisterClient(t.Name()) })
+			resp := BuildResponseForClient(reg.GetAvailableModels("openai"), reg.GetModelProviders, false, "0.177.1")
+			for _, model := range resp["models"].([]map[string]any) {
+				if stringModelValue(model, "slug") != id {
+					continue
+				}
+				want := []string{"high"}
+				if updates {
+					want = append(want, "persistent")
+				}
+				var got []string
+				for _, item := range model["supported_reasoning_levels"].([]any) {
+					got = append(got, stringModelValue(item.(map[string]any), "effort"))
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("offered %v, want %v", got, want)
+				}
+				return
+			}
+			t.Fatal("registered Astra missing from picker")
+		})
 	}
 }

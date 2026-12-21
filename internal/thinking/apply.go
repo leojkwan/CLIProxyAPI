@@ -284,26 +284,47 @@ func applyThinkingDocCore(doc *ojson.Doc, docValid bool, sourceBody []byte, mode
 		}
 	}
 
+	responseTarget := providerFormat == "codex" || providerFormat == "xai"
+	supportsUpdates := modelInfo != nil && modelInfo.SupportConfigurationUpdate
+	nativeResponses := responseTarget && isResponsesFormat(fromFormat) && supportsUpdates
+	allowPersistent := nativeResponses && providerFormat == "codex" && SupportsCodexPersistent(modelInfo.ID, modelInfo.Thinking)
+	if isDisabledEffort(suffixResult.RawSuffix) {
+		return false, disabledEffortError()
+	}
+	var effortPaths []string
+	if docValid {
+		var levels []string
+		if nativeResponses && !IsUserDefinedModel(modelInfo) && modelInfo.Thinking != nil {
+			levels = modelInfo.Thinking.Levels
+		}
+		var err error
+		effortPaths, err = responsesEffortPaths(doc.Get, allowPersistent, levels)
+		if err != nil {
+			return false, err
+		}
+	}
+	if len(sourceBody) > 0 && isOpenAIFamily(fromFormat) {
+		get := func(path string) ojson.Result { return ojson.GetBytesNoCopy(sourceBody, path) }
+		if _, err := responsesEffortPaths(get, allowPersistent, nil); err != nil {
+			return false, err
+		}
+	}
+
 	// Resolve source intent before stripping unsupported target input items.
 	updatesChanged := len(normalizedUpdatesChanged) > 0 && normalizedUpdatesChanged[0]
 	var sourceConfig ThinkingConfig
-	if isResponsesFormat(fromFormat) {
-		if !updatesChanged || providerFormat == "codex" || providerFormat == "xai" {
-			if !updatesChanged && len(sourceBody) > 0 {
-				sourceConfig = extractCodexUsageConfig(sourceBody)
-			} else {
-				sourceConfig = extractCodexUsageConfigDoc(doc, docValid)
-			}
+	if !nativeResponses && isResponsesFormat(fromFormat) && (!updatesChanged || responseTarget) {
+		if !updatesChanged && len(sourceBody) > 0 {
+			sourceConfig = extractCodexUsageConfig(sourceBody)
+		} else {
+			sourceConfig = extractCodexUsageConfigDoc(doc, docValid)
 		}
 	}
-	responseTarget := providerFormat == "codex" || providerFormat == "xai"
-	supportsUpdates := modelInfo != nil && modelInfo.SupportConfigurationUpdate
 	if responseTarget && !supportsUpdates {
 		if stripConfigurationUpdatesDoc(doc, docValid) {
 			modified = true
 		}
 	}
-	nativeResponses := responseTarget && isResponsesFormat(fromFormat) && supportsUpdates
 
 	// 2. Route check: Get provider applier after target cleanup.
 	applier, isPluginApplier := resolveProviderApplier(providerFormat, providerKey)
@@ -316,8 +337,8 @@ func applyThinkingDocCore(doc *ojson.Doc, docValid bool, sourceBody []byte, mode
 	}
 
 	// 3. Model capability check
-	if nativeResponses {
-		normalized, errNormalize := normalizeNativeResponsesEffortDoc(doc, docValid, modelInfo, applier, fromFormat, providerFormat, HasThinkingSuffix(model))
+	if len(effortPaths) > 0 {
+		normalized, errNormalize := normalizeNativeResponsesEffortDoc(doc, effortPaths, modelInfo, applier, fromFormat, providerFormat, HasThinkingSuffix(model))
 		modified = modified || normalized
 		if errNormalize != nil {
 			return modified, errNormalize
