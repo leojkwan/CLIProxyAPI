@@ -395,6 +395,9 @@ func applyThinkingDocCore(doc *ojson.Doc, docValid bool, inputItems []ojson.Resu
 		}
 		return inputItems, modified, nil
 	}
+	if docValid && !isPluginApplier && fromFormat == "claude" && providerFormat == "claude" && clampClaudeEffortDoc(doc, modelInfo) {
+		modified = true
+	}
 	if !isPluginApplier && fromFormat == "claude" && providerFormat == "claude" && !suffixResult.HasSuffix && (!docValid || !doc.Get("thinking").Exists() || doc.Get("thinking").Type == ojson.Null) {
 		// Native Claude effort is independent of thinking activation.
 		if applySummaryConfigForProviderDoc(doc, docValid, providerFormat, baseModel, providerKey, modelInfo, summaryConfig) {

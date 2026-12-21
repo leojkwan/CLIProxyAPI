@@ -15,6 +15,7 @@ import (
 //   - Checks if the model supports thinking
 //   - Auto-converts between Budget and Level formats based on model capability
 //   - Validates that requested level is in the model's supported levels list
+//   - Clamps a native Claude effort above the model's highest supported level down to that level
 //   - Clamps budget values to model's allowed range
 //   - When converting Budget -> Level for level-only models, clamps the derived standard level to the nearest supported level
 //     (special values none/auto are preserved)
@@ -55,7 +56,8 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 
 	// allowClampUnsupported determines whether to clamp unsupported levels instead of returning an error.
 	// This applies when crossing provider families (e.g., openai→gemini, claude→gemini) and the target
-	// model supports discrete levels. Same-family explicit levels require strict validation.
+	// model supports discrete levels. Same-family explicit levels require strict validation,
+	// except a native Claude effort above the catalog ceiling (see exceedsClaudeEffortCeiling).
 	//
 	// modelFamilyMismatch covers providers that reuse another protocol on the wire
 	// (e.g. Kimi serving Claude-compatible /v1/messages). In that path fromFormat and
@@ -126,7 +128,8 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		}
 	}
 
-	if config.Mode == ModeLevel && toHasLevelSupport && (originalMode == ModeBudget || allowClampUnsupported) {
+	exceedsClaudeCeiling := fromFormat == "claude" && toFormat == "claude" && exceedsClaudeEffortCeiling(config.Level, modelInfo)
+	if config.Mode == ModeLevel && toHasLevelSupport && (originalMode == ModeBudget || allowClampUnsupported || exceedsClaudeCeiling) {
 		config.Level = ClampLevel(config.Level, modelInfo, toFormat)
 	}
 
