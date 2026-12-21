@@ -154,18 +154,23 @@ func TestCodexPersistentWireEffort(t *testing.T) {
 	executor := NewCodexWebsocketsExecutor(&config.Config{})
 	auth := codexOAuthTestAuth("http://127.0.0.1:1")
 	for _, tc := range []struct {
-		name, format, body string
-		wantErr            bool
+		name, format, body     string
+		wantErr, listsDisabled bool
 	}{
-		{"baseline", "codex", `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled","summary":"auto"},"input":[{"role":"user","content":"hi"}]}`, false},
-		{"updates", "openai-response", `{"model":"gpt-6.3-astra","reasoning":{"effort":"high","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"role":"user","content":"hi"},{"type":"configuration_update","reasoning":{"effort":"medium"}}]}`, false},
-		{"chat", "openai", `{"model":"gpt-6.3-astra","reasoning_effort":"disabled","messages":[{"role":"user","content":"hi"}]}`, true},
+		{"baseline", "codex", `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled","summary":"auto"},"input":[{"role":"user","content":"hi"}]}`, false, false},
+		{"updates", "openai-response", `{"model":"gpt-6.3-astra","reasoning":{"effort":"high","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"role":"user","content":"hi"},{"type":"configuration_update","reasoning":{"effort":"medium"}}]}`, false, false},
+		{"chat", "openai", `{"model":"gpt-6.3-astra","reasoning_effort":"disabled","messages":[{"role":"user","content":"hi"}]}`, true, false},
+		{"chat lists disabled", "openai", `{"model":"gpt-6.3-astra","reasoning_effort":"disabled","messages":[{"role":"user","content":"hi"}]}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			model := info
+			if tc.listsDisabled {
+				model.Thinking = &registry.ThinkingSupport{Levels: []string{"high", "disabled"}, Modes: []string{"persistent"}}
+			}
 			req := cliproxyexecutor.Request{
 				Model:    info.ID,
 				Payload:  []byte(tc.body),
-				Metadata: map[string]any{"cliproxy.resolved_codex_oauth_model_info": &info},
+				Metadata: map[string]any{"cliproxy.resolved_codex_oauth_model_info": &model},
 			}
 			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString(tc.format)}
 			prepared, err := executor.prepareCodexWebsocketStream(t.Context(), auth, req, opts)

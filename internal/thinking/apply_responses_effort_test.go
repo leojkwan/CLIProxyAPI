@@ -185,3 +185,36 @@ func TestNativeResponsesPersistentEffortScope(t *testing.T) {
 		})
 	}
 }
+
+func TestDisabledEffortRequiresNativePersistentAstra(t *testing.T) {
+	const astra = "gpt-6.3-astra"
+	listed := &registry.ThinkingSupport{Levels: []string{"high", "disabled"}}
+	persistent := &registry.ThinkingSupport{Modes: []string{"persistent"}}
+	for _, tc := range []struct {
+		name, id, from string
+		support        *registry.ThinkingSupport
+		updates        bool
+	}{
+		{"missing metadata", astra, "codex", nil, true},
+		{"empty levels", astra, "openai-response", &registry.ThinkingSupport{}, true},
+		{"other model empty levels", "gpt-6.2-astra", "codex", &registry.ThinkingSupport{}, true},
+		{"other model lists disabled", "gpt-6.2-astra", "codex", listed, true},
+		{"astra lists disabled", astra, "codex", listed, true},
+		{"no update support", astra, "codex", persistent, false},
+		{"chat translated to codex", astra, "openai", listed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &registry.ModelInfo{ID: tc.id, Thinking: tc.support, SupportConfigurationUpdate: tc.updates}
+			for _, body := range []string{
+				`{"reasoning":{"effort":"disabled"}}`,
+				`{"reasoning":{"effort":"high"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"high"}}]}`,
+			} {
+				_, err := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, info.ID, tc.from, "codex", "codex", info)
+				var thinkingErr *thinking.ThinkingError
+				if !errors.As(err, &thinkingErr) || thinkingErr.Code != thinking.ErrLevelNotSupported {
+					t.Errorf("error = %v, want ErrLevelNotSupported for %s", err, body)
+				}
+			}
+		})
+	}
+}
