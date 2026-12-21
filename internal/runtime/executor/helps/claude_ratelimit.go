@@ -263,7 +263,10 @@ func parseClaudeRateLimitResetWithFuzz(headers http.Header, now time.Time, minFu
 	// 1. Retry-After header. Overage-only responses normally do not describe a
 	// credential-wide cooldown, but an explicitly exhausted Fable 7d_oi window
 	// is a model-scoped provider deadline and must be preserved.
-	if !overageOnlyRejection || fableWindowExhausted {
+	// A spend-cap Retry-After is a billing boundary. An explicit 7d_oi
+	// reset below remains authoritative even on this response.
+	spendCap := strings.EqualFold(strings.TrimSpace(getHeaderCaseInsensitive(headers, "Anthropic-Ratelimit-Unified-Overage-Disabled-Reason")), "org_spend_cap_reached")
+	if !overageOnlyRejection || (fableWindowExhausted && !spendCap) {
 		if rawRetryAfter := getHeaderCaseInsensitive(headers, "Retry-After"); rawRetryAfter != "" {
 			if !containsString(rejectedWindows, "retry-after") {
 				rejectedWindows = append(rejectedWindows, "retry-after")

@@ -240,3 +240,13 @@ func TestDisabledEffortCannotBypassTranslation(t *testing.T) {
 		})
 	}
 }
+
+func TestSDKTranslationCannotAuthorizeRawDisabledOnAlias(t *testing.T) {
+	info := &registry.ModelInfo{ID: "alias", MetadataModelID: "gpt-6.3-astra", Thinking: &registry.ThinkingSupport{Modes: []string{"persistent"}}}
+	raw := []byte(`{"reasoning":{"effort":"disabled"}}`)
+	_, err := thinking.ApplyThinkingWithModelInfoAndSummary(raw, raw, info.ID, "openai-response", "codex", "codex", info, thinking.SummaryConfig{}, true)
+	var thinkingErr *thinking.ThinkingError
+	if !errors.As(err, &thinkingErr) || thinkingErr.Code != thinking.ErrLevelNotSupported {
+		t.Fatalf("got %v, want reserved effort rejection", err)
+	}
+}

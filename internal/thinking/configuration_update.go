@@ -21,8 +21,15 @@ func extractConfigurationUpdateConfig(body []byte) ThinkingConfig {
 }
 
 func extractConfigurationUpdateConfigDoc(doc *ojson.Doc, docValid bool) ThinkingConfig {
+	return extractConfigurationUpdateConfigDocWithItems(doc, docValid, nil)
+}
+
+func extractConfigurationUpdateConfigDocWithItems(doc *ojson.Doc, docValid bool, inputItems []ojson.Result) ThinkingConfig {
 	if doc == nil || !docValid {
 		return ThinkingConfig{}
+	}
+	if inputItems != nil {
+		return extractConfigurationUpdateConfigFromItems(inputItems)
 	}
 	return extractConfigurationUpdateConfigFromInput(doc.Get("input"))
 }
@@ -44,6 +51,25 @@ func extractConfigurationUpdateConfigFromInput(input ojson.Result) ThinkingConfi
 		}
 		return true
 	})
+	return thinkingConfigFromUpdateEffort(effort)
+}
+
+func extractConfigurationUpdateConfigFromItems(items []ojson.Result) ThinkingConfig {
+	var effort string
+	for _, item := range items {
+		if item.Get("type").String() == "configuration_update" {
+			value := item.Get("reasoning.effort")
+			if value.Type == ojson.String {
+				if normalized := strings.ToLower(strings.TrimSpace(value.String())); normalized != "" {
+					effort = normalized
+				}
+			}
+		}
+	}
+	return thinkingConfigFromUpdateEffort(effort)
+}
+
+func thinkingConfigFromUpdateEffort(effort string) ThinkingConfig {
 	switch effort {
 	case "":
 		return ThinkingConfig{}
@@ -61,6 +87,10 @@ func SupportsCodexPersistent(modelID string, support *registry.ThinkingSupport) 
 	return modelID == "gpt-6.3-astra" && support != nil && HasLevel(support.Modes, "persistent")
 }
 
+func supportsPersistentTarget(info *registry.ModelInfo) bool {
+	return info != nil && (SupportsCodexPersistent(info.ID, info.Thinking) || SupportsCodexPersistent(info.MetadataModelID, info.Thinking))
+}
+
 func isDisabledEffort(value string) bool {
 	return strings.EqualFold(strings.TrimSpace(value), "disabled")
 }
@@ -69,77 +99,110 @@ func disabledEffortError() error {
 	return NewThinkingError(ErrLevelNotSupported, `level "disabled" is reserved for native Codex Responses with Astra Persistent`)
 }
 
-// Check the reserved wire value before stripping updates or passing through
-// models without level metadata. Only collect paths needed for normalization.
-func responsesEffortPaths(get func(string) ojson.Result, allowPersistent bool, levels []string) ([]string, error) {
-	if isDisabledEffort(get("reasoning_effort").String()) {
-		return nil, disabledEffortError()
+// Reject reserved values before translation, update stripping or capability shortcuts.
+func validatePersistentEffort(get func(string) ojson.Result, items []ojson.Result, allow bool) error {
+	valid := func(effort string) bool {
+		return !isDisabledEffort(effort) || (allow && effort == "disabled")
 	}
-	var paths []string
-	check := func(value ojson.Result, index ojson.Result) bool {
-		if value.Type != ojson.String {
-			return true
-		}
-		effort := value.String()
-		if isDisabledEffort(effort) {
-			return allowPersistent && effort == "disabled"
-		}
-		if len(levels) > 0 && strings.TrimSpace(effort) != "" && !HasLevel(levels, effort) {
-			path := "reasoning.effort"
-			if index.Exists() {
-				path = "input." + strconv.FormatInt(index.Int(), 10) + "." + path
+	if isDisabledEffort(get("reasoning_effort").String()) || !valid(get("reasoning.effort").String()) {
+		return disabledEffortError()
+	}
+	if items != nil {
+		for _, item := range items {
+			if item.Get("type").String() == "configuration_update" && !valid(item.Get("reasoning.effort").String()) {
+				return disabledEffortError()
 			}
-			paths = append(paths, path)
 		}
-		return true
-	}
-	if !check(get("reasoning.effort"), ojson.Result{}) {
-		return nil, disabledEffortError()
-	}
-	if input := get("input"); input.IsArray() {
-		valid := true
-		input.ForEach(func(index, item ojson.Result) bool {
-			if item.Get("type").String() == "configuration_update" {
-				valid = check(item.Get("reasoning.effort"), index)
-			}
-			return valid
+	} else if input := get("input"); input.IsArray() {
+		ok := true
+		input.ForEach(func(_, item ojson.Result) bool {
+			ok = item.Get("type").String() != "configuration_update" || valid(item.Get("reasoning.effort").String())
+			return ok
 		})
-		if !valid {
-			return nil, disabledEffortError()
+		if !ok {
+			return disabledEffortError()
 		}
 	}
-	return paths, nil
+	return nil
 }
 
-// A valid model suffix replaces the baseline later.
-func normalizeNativeResponsesEffortDoc(doc *ojson.Doc, paths []string, modelInfo *registry.ModelInfo, applier ProviderApplier, fromFormat, toFormat string, skipBaseline bool) (bool, error) {
+// normalizeNativeResponsesEffortDoc validates each effort without collapsing the
+// baseline or update timeline. A valid model suffix replaces the baseline later.
+func normalizeNativeResponsesEffortDoc(doc *ojson.Doc, docValid bool, modelInfo *registry.ModelInfo, applier ProviderApplier, fromFormat, toFormat string, skipBaseline bool) (bool, error) {
+	_, modified, err := normalizeNativeResponsesEffortDocWithItems(doc, docValid, nil, modelInfo, applier, fromFormat, toFormat, skipBaseline)
+	return modified, err
+}
+
+func normalizeNativeResponsesEffortDocWithItems(doc *ojson.Doc, docValid bool, inputItems []ojson.Result, modelInfo *registry.ModelInfo, applier ProviderApplier, fromFormat, toFormat string, skipBaseline bool) ([]ojson.Result, bool, error) {
+	if doc == nil || !docValid || IsUserDefinedModel(modelInfo) || modelInfo.Thinking == nil || len(modelInfo.Thinking.Levels) == 0 {
+		return inputItems, false, nil
+	}
+
+	type effortTarget struct {
+		path     string
+		inputIdx int
+	}
+	var targets []effortTarget
+	var fallbackInput ojson.Result
+	if !skipBaseline {
+		targets = append(targets, effortTarget{path: "reasoning.effort", inputIdx: -1})
+	}
+	if inputItems != nil {
+		for idx, item := range inputItems {
+			if item.Get("type").String() == "configuration_update" {
+				targets = append(targets, effortTarget{
+					path:     "input." + strconv.Itoa(idx) + ".reasoning.effort",
+					inputIdx: idx,
+				})
+			}
+		}
+	} else if input := doc.Get("input"); input.IsArray() {
+		fallbackInput = input
+		input.ForEach(func(index, item ojson.Result) bool {
+			if item.Get("type").String() == "configuration_update" {
+				idx := int(index.Int())
+				targets = append(targets, effortTarget{
+					path:     "input." + strconv.FormatInt(index.Int(), 10) + ".reasoning.effort",
+					inputIdx: idx,
+				})
+			}
+			return true
+		})
+	}
+
 	modified := false
-	for _, path := range paths {
-		if skipBaseline && path == "reasoning.effort" {
+	for _, target := range targets {
+		effort := doc.Get(target.path)
+		if effort.Type != ojson.String || strings.TrimSpace(effort.String()) == "" || HasLevel(modelInfo.Thinking.Levels, effort.String()) {
 			continue
 		}
-		effort := doc.Get(path)
 		config := ThinkingConfig{Mode: ModeLevel, Level: ThinkingLevel(strings.ToLower(strings.TrimSpace(effort.String())))}
 		validated, errValidate := ValidateConfig(config, modelInfo, fromFormat, toFormat, false)
 		if errValidate != nil {
-			return modified, errValidate
+			return inputItems, modified, errValidate
 		}
 
 		// Use the provider's output rules, including ModeNone with a minimum Level.
 		normalized := ojson.NewDocString("{}")
 		normalizedValid := true
 		if _, errApply := invokeProviderApplierOnDoc(applier, normalized, &normalizedValid, *validated, modelInfo); errApply != nil {
-			return modified, errApply
+			return inputItems, modified, errApply
 		}
 		value := normalized.Get("reasoning.effort")
 		if value.Type == ojson.String && value.String() != effort.String() {
-			if errSet := doc.Set(path, value.String()); errSet != nil {
-				return modified, errSet
+			if inputItems == nil && target.inputIdx >= 0 && fallbackInput.IsArray() {
+				inputItems = fallbackInput.Array()
+			}
+			if errSet := doc.Set(target.path, value.String()); errSet != nil {
+				return inputItems, modified, errSet
+			}
+			if inputItems != nil && target.inputIdx >= 0 && target.inputIdx < len(inputItems) {
+				inputItems[target.inputIdx] = doc.Get("input." + strconv.Itoa(target.inputIdx))
 			}
 			modified = true
 		}
 	}
-	return modified, nil
+	return inputItems, modified, nil
 }
 
 // CollapseConfigurationUpdates removes every configuration_update input item.
@@ -166,24 +229,36 @@ func CollapseConfigurationUpdates(body []byte, keepTopLevelEffort ...bool) []byt
 // CollapseConfigurationUpdatesDoc removes every configuration_update input item
 // on doc and optionally promotes the last nonempty update effort to reasoning.effort.
 func CollapseConfigurationUpdatesDoc(doc *ojson.Doc, keepTopLevelEffort ...bool) {
-	_ = collapseConfigurationUpdatesDoc(doc, true, keepTopLevelEffort...)
+	_, _ = collapseConfigurationUpdatesDocWithItems(doc, true, nil, keepTopLevelEffort...)
+}
+
+// CollapseConfigurationUpdatesDocWithItems behaves like CollapseConfigurationUpdatesDoc
+// while reusing a caller-supplied input items slice to avoid re-materializing doc's input array.
+func CollapseConfigurationUpdatesDocWithItems(doc *ojson.Doc, inputItems []ojson.Result, keepTopLevelEffort ...bool) []ojson.Result {
+	updatedItems, _ := collapseConfigurationUpdatesDocWithItems(doc, true, inputItems, keepTopLevelEffort...)
+	return updatedItems
 }
 
 func collapseConfigurationUpdatesDoc(doc *ojson.Doc, docValid bool, keepTopLevelEffort ...bool) bool {
+	_, modified := collapseConfigurationUpdatesDocWithItems(doc, docValid, nil, keepTopLevelEffort...)
+	return modified
+}
+
+func collapseConfigurationUpdatesDocWithItems(doc *ojson.Doc, docValid bool, inputItems []ojson.Result, keepTopLevelEffort ...bool) ([]ojson.Result, bool) {
 	if doc == nil || !docValid {
-		return false
+		return inputItems, false
 	}
 	effort := ""
 	if !(len(keepTopLevelEffort) > 0 && keepTopLevelEffort[0]) {
-		effort = reasoningEffortFromConfig(extractConfigurationUpdateConfigDoc(doc, docValid))
+		effort = reasoningEffortFromConfig(extractConfigurationUpdateConfigDocWithItems(doc, docValid, inputItems))
 	}
-	modified := stripConfigurationUpdatesDoc(doc, docValid)
+	updatedItems, modified := stripConfigurationUpdatesDocWithItems(doc, docValid, inputItems)
 	if effort != "" {
 		if doc.Set("reasoning.effort", effort) == nil {
 			modified = true
 		}
 	}
-	return modified
+	return updatedItems, modified
 }
 
 // StripConfigurationUpdates removes configuration_update input items without changing reasoning.
@@ -210,28 +285,54 @@ func stripConfigurationUpdates(body []byte) []byte {
 }
 
 func stripConfigurationUpdatesDoc(doc *ojson.Doc, docValid bool) bool {
+	_, modified := stripConfigurationUpdatesDocWithItems(doc, docValid, nil)
+	return modified
+}
+
+func stripConfigurationUpdatesDocWithItems(doc *ojson.Doc, docValid bool, inputItems []ojson.Result) ([]ojson.Result, bool) {
 	if doc == nil || !docValid {
-		return false
-	}
-	input := doc.Get("input")
-	if !input.IsArray() {
-		return false
+		return inputItems, false
 	}
 
-	var kept []string
-	removed := false
-	input.ForEach(func(_, item ojson.Result) bool {
-		if item.Get("type").String() == "configuration_update" {
-			removed = true
-		} else {
-			kept = append(kept, item.Raw)
+	var removeIndices []int
+	var fallbackInput ojson.Result
+	if inputItems != nil {
+		for idx, item := range inputItems {
+			if item.Get("type").String() == "configuration_update" {
+				removeIndices = append(removeIndices, idx)
+			}
 		}
-		return true
-	})
-	if !removed {
-		return false
+	} else {
+		fallbackInput = doc.Get("input")
+		if !fallbackInput.IsArray() {
+			return nil, false
+		}
+		idx := 0
+		fallbackInput.ForEach(func(_, item ojson.Result) bool {
+			if item.Get("type").String() == "configuration_update" {
+				removeIndices = append(removeIndices, idx)
+			}
+			idx++
+			return true
+		})
 	}
-	return doc.SetRaw("input", "["+strings.Join(kept, ",")+"]") == nil
+	if len(removeIndices) == 0 {
+		return inputItems, false
+	}
+	if inputItems == nil {
+		// Capture the parsed item slice before deleting elements opens the input container.
+		inputItems = fallbackInput.Array()
+	}
+	for i := len(removeIndices) - 1; i >= 0; i-- {
+		idx := removeIndices[i]
+		if errDel := doc.Delete("input." + strconv.Itoa(idx)); errDel != nil {
+			return nil, false
+		}
+		if idx >= 0 && idx < len(inputItems) {
+			inputItems = append(inputItems[:idx], inputItems[idx+1:]...)
+		}
+	}
+	return inputItems, true
 }
 
 // stripResponsesEffort leaves summary and unrelated reasoning fields intact.
