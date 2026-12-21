@@ -218,3 +218,25 @@ func TestDisabledEffortRequiresNativePersistentAstra(t *testing.T) {
 		})
 	}
 }
+
+func TestDisabledEffortCannotBypassTranslation(t *testing.T) {
+	info := &registry.ModelInfo{
+		ID: "gpt-6.3-astra", SupportConfigurationUpdate: true,
+		Thinking: &registry.ThinkingSupport{Levels: []string{"disabled", "high"}},
+	}
+	for _, tc := range []struct {
+		name, from, source, suffix string
+	}{
+		{"original chat", "openai", `{"reasoning_effort":"disabled"}`, ""},
+		{"original update", "codex", `{"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`, ""},
+		{"suffix", "codex", "", "(disabled)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := thinking.ApplyThinkingWithModelInfo([]byte(`{"reasoning":{"effort":"high"}}`), []byte(tc.source), info.ID+tc.suffix, tc.from, "codex", "codex", info)
+			var thinkingErr *thinking.ThinkingError
+			if !errors.As(err, &thinkingErr) || thinkingErr.Code != thinking.ErrLevelNotSupported {
+				t.Fatalf("error = %v, want ErrLevelNotSupported", err)
+			}
+		})
+	}
+}
