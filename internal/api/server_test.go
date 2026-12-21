@@ -2459,11 +2459,13 @@ func TestCodexClientModelsEndpoint_FiltersMaxAndUltraForOlderClientVersion(t *te
 	modelRegistry := registry.GetGlobalRegistry()
 	modelRegistry.RegisterClient(clientID, "openai", []*registry.ModelInfo{
 		{
-			ID:          "gpt-5.6-sol",
-			Object:      "model",
-			OwnedBy:     "openai",
-			Type:        "openai",
-			DisplayName: "GPT-5.6-Sol",
+			ExplicitThinking: true,
+			Thinking:         &registry.ThinkingSupport{Levels: []string{"low", "medium", "high", "xhigh", "max", "ultra"}},
+			ID:               "gpt-5.6-sol",
+			Object:           "model",
+			OwnedBy:          "openai",
+			Type:             "openai",
+			DisplayName:      "GPT-5.6-Sol",
 		},
 	})
 	t.Cleanup(func() {
