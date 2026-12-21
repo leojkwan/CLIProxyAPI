@@ -361,6 +361,7 @@ func thinkingSupportToPlugin(thinking *internalregistry.ThinkingSupport) *Thinki
 		DynamicAllowed: thinking.DynamicAllowed,
 		DisableType:    thinking.DisableType,
 		Levels:         cloneStringSlice(thinking.Levels),
+		Modes:          cloneStringSlice(thinking.Modes),
 	}
 }
 

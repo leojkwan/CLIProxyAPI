@@ -82,6 +82,11 @@ func normalizeNativeResponsesEffortDoc(doc *ojson.Doc, docValid bool, modelInfo 
 		if effort.Type != ojson.String || strings.TrimSpace(effort.String()) == "" || HasLevel(modelInfo.Thinking.Levels, effort.String()) {
 			continue
 		}
+		// Codex sends "disabled" on the wire for Astra's Persistent mode.
+		if toFormat == "codex" && modelInfo.ID == "gpt-6.3-astra" &&
+			effort.String() == "disabled" && HasLevel(modelInfo.Thinking.Modes, "persistent") {
+			continue
+		}
 		config := ThinkingConfig{Mode: ModeLevel, Level: ThinkingLevel(strings.ToLower(strings.TrimSpace(effort.String())))}
 		validated, errValidate := ValidateConfig(config, modelInfo, fromFormat, toFormat, false)
 		if errValidate != nil {

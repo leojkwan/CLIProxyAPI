@@ -2,11 +2,13 @@ package thinking_test
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/codex"
+	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/xai"
 )
 
 func TestApplyThinkingNativeResponsesValidatesEffort(t *testing.T) {
@@ -134,6 +136,51 @@ func TestApplyThinkingNativeResponsesRespectsModelCapabilities(t *testing.T) {
 			}
 			if string(got) != tc.want {
 				t.Fatalf("body = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNativeResponsesPreservesPersistentTimeline(t *testing.T) {
+	info := &registry.ModelInfo{
+		ID: "gpt-6.3-astra", SupportConfigurationUpdate: true,
+		Thinking: &registry.ThinkingSupport{Levels: []string{"low", "high"}, Modes: []string{"persistent"}},
+	}
+	const body = `{"reasoning":{"effort":"disabled","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"user","content":"hi"},{"type":"configuration_update","reasoning":{"effort":"disabled","other":7}}]}`
+	for _, format := range []string{"codex", "openai-response"} {
+		got, err := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, info.ID, format, "codex", "codex", info)
+		if err != nil || string(got) != body {
+			t.Fatalf("%s: got %s, error %v, want unchanged timeline", format, got, err)
+		}
+	}
+}
+
+func TestNativeResponsesPersistentEffortScope(t *testing.T) {
+	const astra = "gpt-6.3-astra"
+	const baseline = `{"reasoning":{"effort":"disabled"}}`
+	const update = `{"reasoning":{"effort":"high"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`
+	for _, tc := range []struct {
+		name, model, mode, target, body string
+	}{
+		{"no modes", astra, "", "codex", baseline},
+		{"missing persistent", astra, "ultra", "codex", update},
+		{"other model baseline", "gpt-6.2-astra", "persistent", "codex", baseline},
+		{"other model update", "gpt-6.2-astra", "persistent", "codex", update},
+		{"other target", astra, "persistent", "xai", baseline},
+		{"wrong case", astra, "persistent", "codex", `{"reasoning":{"effort":"Disabled"}}`},
+		{"literal mode", astra, "persistent", "codex", `{"reasoning":{"effort":"persistent"}}`},
+		{"invalid later update", astra, "persistent", "codex", `{"reasoning":{"effort":"disabled"},"input":[{"type":"configuration_update","reasoning":{"effort":"bogus"}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			support := &registry.ThinkingSupport{Levels: []string{"low", "medium", "high", "xhigh", "max"}}
+			if tc.mode != "" {
+				support.Modes = []string{tc.mode}
+			}
+			info := &registry.ModelInfo{ID: tc.model, Thinking: support, SupportConfigurationUpdate: true}
+			_, err := thinking.ApplyThinkingWithModelInfo([]byte(tc.body), nil, tc.model, "openai-response", tc.target, tc.target, info)
+			var thinkingErr *thinking.ThinkingError
+			if !errors.As(err, &thinkingErr) || thinkingErr.Code != thinking.ErrLevelNotSupported {
+				t.Fatalf("error = %v, want ErrLevelNotSupported", err)
 			}
 		})
 	}

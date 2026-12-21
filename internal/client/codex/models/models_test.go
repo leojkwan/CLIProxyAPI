@@ -600,6 +600,16 @@ func TestCodexClientModelsResponseDoesNotInheritUnsupportedReasoningLevels(t *te
 		wantEfforts []string
 		wantDefault string
 	}{
+		{
+			name: "modern client keeps modes once and filters wire values", version: "0.177.1",
+			thinking:    registry.ThinkingSupport{Levels: []string{"high", "ultra"}, Modes: []string{"ultra", "persistent", "disabled"}},
+			wantEfforts: []string{"high", "ultra", "persistent"}, wantDefault: "high",
+		},
+		{
+			name: "legacy client filters modes", version: "0.143.9",
+			thinking:    registry.ThinkingSupport{Levels: []string{"high"}, Modes: []string{"ultra", "persistent"}},
+			wantEfforts: []string{"high"}, wantDefault: "high",
+		},
 		{name: "modern client", version: "0.144.0", thinking: registry.ThinkingSupport{Levels: []string{"max", "ultra"}}, wantEfforts: []string{"max", "ultra"}, wantDefault: "max"},
 		{name: "legacy client with no compatible level", version: "0.143.9", thinking: registry.ThinkingSupport{Levels: []string{"max", "ultra"}}},
 		{name: "legacy client with one compatible level", version: "0.143.9", thinking: registry.ThinkingSupport{Levels: []string{"high", "max"}}, wantEfforts: []string{"high"}, wantDefault: "high"},
@@ -1981,5 +1991,15 @@ func TestCodexClientModelsResponse_DoesNotAdvertiseImageDetailOriginalForClaudeO
 		if got, ok := entry["supports_image_detail_original"].(bool); !ok || got {
 			t.Errorf("%s supports_image_detail_original = %#v, want false", slug, entry["supports_image_detail_original"])
 		}
+	}
+}
+
+func TestIntersectThinkingSupportKeepsOnlySharedModes(t *testing.T) {
+	got := intersectThinkingSupport(
+		&registry.ThinkingSupport{Modes: []string{"ultra", "persistent"}},
+		&registry.ThinkingSupport{Modes: []string{"ultra"}},
+	)
+	if len(got.Modes) != 1 || got.Modes[0] != "ultra" {
+		t.Fatalf("shared modes = %v, want [ultra]", got.Modes)
 	}
 }

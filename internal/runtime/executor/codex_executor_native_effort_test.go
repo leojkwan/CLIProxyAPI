@@ -2,15 +2,19 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
@@ -138,5 +142,49 @@ func TestCodexSIWCNormalizesNativeResponsesEffort(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCodexPersistentWireEffort(t *testing.T) {
+	const catalog = `{"id":"gpt-6.3-astra","type":"openai","support_configuration_update":true,"thinking":{"levels":["low","medium","high","xhigh","max"],"modes":["ultra","persistent"]}}`
+	var info registry.ModelInfo
+	if err := json.Unmarshal([]byte(catalog), &info); err != nil {
+		t.Fatal(err)
+	}
+	executor := NewCodexWebsocketsExecutor(&config.Config{})
+	auth := codexOAuthTestAuth("http://127.0.0.1:1")
+	for _, tc := range []struct {
+		name, format, body string
+		wantErr            bool
+	}{
+		{"baseline", "codex", `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled","summary":"auto"},"input":[{"role":"user","content":"hi"}]}`, false},
+		{"updates", "openai-response", `{"model":"gpt-6.3-astra","reasoning":{"effort":"high","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"role":"user","content":"hi"},{"type":"configuration_update","reasoning":{"effort":"medium"}}]}`, false},
+		{"chat", "openai", `{"model":"gpt-6.3-astra","reasoning_effort":"disabled","messages":[{"role":"user","content":"hi"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := cliproxyexecutor.Request{
+				Model:    info.ID,
+				Payload:  []byte(tc.body),
+				Metadata: map[string]any{"cliproxy.resolved_codex_oauth_model_info": &info},
+			}
+			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString(tc.format)}
+			prepared, err := executor.prepareCodexWebsocketStream(t.Context(), auth, req, opts)
+			if tc.wantErr {
+				var thinkingErr *thinking.ThinkingError
+				if !errors.As(err, &thinkingErr) || thinkingErr.Code != thinking.ErrLevelNotSupported {
+					t.Fatalf("Chat error = %v, want ErrLevelNotSupported", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{"reasoning", "input"} {
+				want := ojson.Get(tc.body, path).Raw
+				if got := ojson.GetBytes(prepared.clientBody, path).Raw; got != want {
+					t.Fatalf("%s = %s, want %s", path, got, want)
+				}
+			}
+		})
 	}
 }

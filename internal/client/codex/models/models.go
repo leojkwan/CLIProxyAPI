@@ -3,6 +3,7 @@ package models
 
 import (
 	"bytes"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,14 +38,15 @@ var (
 )
 
 var codexClientAllowedReasoningLevels = map[string]struct{}{
-	"none":    {},
-	"minimal": {},
-	"low":     {},
-	"medium":  {},
-	"high":    {},
-	"xhigh":   {},
-	"max":     {},
-	"ultra":   {},
+	"none":       {},
+	"minimal":    {},
+	"low":        {},
+	"medium":     {},
+	"high":       {},
+	"xhigh":      {},
+	"max":        {},
+	"ultra":      {},
+	"persistent": {},
 }
 
 var codexClientLegacyAllowedReasoningLevels = map[string]struct{}{
@@ -509,6 +511,7 @@ func intersectThinkingSupport(a, b *registry.ThinkingSupport) *registry.Thinking
 		ZeroAllowed:    a.ZeroAllowed && b.ZeroAllowed,
 		DynamicAllowed: a.DynamicAllowed && b.DynamicAllowed,
 		Levels:         levels,
+		Modes:          intersectStringSlices(a.Modes, b.Modes),
 	}
 }
 
@@ -814,18 +817,21 @@ func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.T
 		return
 	}
 
-	levels := make([]any, 0, len(thinking.Levels))
+	efforts := slices.Concat(thinking.Levels, thinking.Modes)
+	levels := make([]any, 0, len(efforts))
+	seen := make(map[string]bool, len(efforts))
 	defaultLevel := ""
 	firstLevel := ""
-	for _, rawLevel := range thinking.Levels {
+	for i, rawLevel := range efforts {
 		level := normalizeCodexClientReasoningLevel(rawLevel, clientVersion)
-		if level == "" {
+		if level == "" || seen[level] {
 			continue
 		}
+		seen[level] = true
 		if firstLevel == "" {
 			firstLevel = level
 		}
-		if (defaultLevel == "" && level != "none") || level == "medium" {
+		if i < len(thinking.Levels) && ((defaultLevel == "" && level != "none") || level == "medium") {
 			defaultLevel = level
 		}
 		levels = append(levels, map[string]any{
@@ -899,7 +905,7 @@ func normalizeCodexClientReasoningLevel(rawLevel string, clientVersion string) s
 }
 
 // supportsExtendedReasoningLevels reports whether the given clientVersion supports
-// extended reasoning effort levels ("max" and "ultra"), which require Codex CLI >= 0.144.0.
+// extended reasoning efforts, which require Codex CLI >= 0.144.0.
 // If the version is empty or unparseable, it returns true to preserve modern features.
 func supportsExtendedReasoningLevels(clientVersion string) bool {
 	clientVersion = strings.TrimSpace(clientVersion)
@@ -981,6 +987,8 @@ func codexClientReasoningDescription(level string) string {
 		return "Extra high reasoning depth for complex problems"
 	case "max":
 		return "Maximum available reasoning depth for complex problems"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	default:
 		return level
 	}
