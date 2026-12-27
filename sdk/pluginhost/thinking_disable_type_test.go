@@ -4,10 +4,11 @@ import (
 	"testing"
 
 	internalregistry "github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	modelmetadata "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/modelcatalog/metadata"
 )
 
 func TestRegistryModelToPluginModelKeepsDisableType(t *testing.T) {
-	got := registryModelToPluginModel(&internalregistry.ModelInfo{
+	got := modelmetadata.ToPluginModel(&internalregistry.ModelInfo{
 		ID:       "claude-sonnet-5-5",
 		Thinking: &internalregistry.ThinkingSupport{Levels: []string{"low"}, DisableType: "between_tools"},
 	})
@@ -18,7 +19,7 @@ func TestRegistryModelToPluginModelKeepsDisableType(t *testing.T) {
 
 func TestRegistryModelToPluginModelClonesModes(t *testing.T) {
 	support := &internalregistry.ThinkingSupport{Modes: []string{"persistent"}}
-	got := registryModelToPluginModel(&internalregistry.ModelInfo{ID: "gpt-6.3-astra", Thinking: support})
+	got := modelmetadata.ToPluginModel(&internalregistry.ModelInfo{ID: "gpt-6.3-astra", Thinking: support})
 	support.Modes[0] = "changed"
 	if got.Thinking == nil || len(got.Thinking.Modes) != 1 || got.Thinking.Modes[0] != "persistent" {
 		t.Fatalf("Thinking = %+v, want independent persistent mode", got.Thinking)
