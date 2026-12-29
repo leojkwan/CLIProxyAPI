@@ -1511,6 +1511,10 @@ observability:
     # When exceeded, the oldest error log files are deleted. Default is 10. Set to 0 to disable cleanup.
     error-logs-max-files: 10
 
+    # When true, error logs written while request-log is false leave out request content. The model,
+    # a few routing fields and the size stay. Responses are still logged. Default is false.
+    error-logs-omit-request-content: false
+
     # Record proxy request/response logs. Management requests are excluded.
     request-log: false
 

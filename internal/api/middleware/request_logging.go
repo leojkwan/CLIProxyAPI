@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	maxErrorOnlyCapturedRequestBodyBytes       int64  = 1 << 20  // 1 MiB
+	maxErrorOnlyCapturedRequestBodyBytes       int64  = 8 << 20  // 8 MiB
 	maxDeferredErrorRequestBodyBytes           int64  = 32 << 20 // 32 MiB
 	maxCapturedZstdWindowBytes                        = 8 << 20  // 8 MiB: covers every zstd level up to 19
 	authenticatedRequestBodyCapturerContextKey string = "CPA_AUTHENTICATED_REQUEST_BODY_CAPTURER"
@@ -69,6 +69,10 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 			wrapper.logOnErrorOnly = true
 			deferredAPICapture := logging.NewDeferredAPICapture()
 			wrapper.deferredAPICapture = deferredAPICapture
+			if omitter, ok := logger.(interface{ ErrorLogsOmitRequestContent() bool }); ok && omitter.ErrorLogsOmitRequestContent() {
+				wrapper.omitRequestContent = true
+				deferredAPICapture.OmitRequestContent()
+			}
 			c.Request = c.Request.WithContext(logging.WithDeferredAPICapture(c.Request.Context(), deferredAPICapture))
 			c.Set(logging.DeferredAPIResponseContextKey, deferredAPICapture)
 		}

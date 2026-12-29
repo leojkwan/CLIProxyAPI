@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -275,6 +276,90 @@ func TestRequestLoggingMiddlewareCapturesLargeErrorRequestAndDeferredAPIRequest(
 	}
 	if !bytes.Contains(content, upstreamBody) {
 		t.Fatal("error log does not contain the deferred upstream request body")
+	}
+}
+
+func TestRequestLoggingMiddlewareErrorLogOmitsRequestContent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	padding := bytes.Repeat([]byte("SECRET"), int(maxErrorOnlyCapturedRequestBodyBytes)/6+1)
+	for name, body := range map[string][]byte{
+		"in memory": []byte(`{"model":"gpt-6-codex","input":"SECRET"}`),
+		"on disk":   append(append([]byte(`{"model":"gpt-6-codex","input":"`), padding...), `"}`...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			logsDir := t.TempDir()
+			logger := logging.NewFileRequestLogger(false, logsDir, "", 10)
+			logger.SetErrorLogsOmitRequestContent(true)
+
+			router := gin.New()
+			router.Use(RequestLoggingMiddleware(logger))
+			router.POST("/v1/responses", func(c *gin.Context) {
+				got, errRead := io.ReadAll(c.Request.Body)
+				if errRead != nil || !bytes.Equal(got, body) {
+					t.Errorf("handler must still get the whole body: %d bytes, error %v", len(got), errRead)
+				}
+				c.Set(websocketTimelineOverrideContextKey, []byte("SECRET timeline"))
+				ctx := context.WithValue(context.Background(), "gin", c)
+				helps.RecordAPIRequest(ctx, &config.Config{}, helps.UpstreamRequestLog{URL: "https://api.example.com/v1/responses", Method: http.MethodPost, Body: got})
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "context_too_large"}})
+			})
+			request := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			router.ServeHTTP(httptest.NewRecorder(), request)
+
+			paths, errGlob := filepath.Glob(filepath.Join(logsDir, "*"))
+			if errGlob != nil || len(paths) != 1 {
+				t.Fatalf("files = %v, error = %v; want one log and no temp files", paths, errGlob)
+			}
+			content, errRead := os.ReadFile(paths[0])
+			if errRead != nil {
+				t.Fatal(errRead)
+			}
+			if bytes.Contains(content, []byte("SECRET")) {
+				t.Fatalf("error log holds request content:\n%.600s", content)
+			}
+			for _, want := range []string{"=== REQUEST BODY ===\n{\"model\":\"gpt-6-codex\"", fmt.Sprintf(`"bytes":%d`, len(body)), "=== API REQUEST 1 ===", "context_too_large"} {
+				if !bytes.Contains(content, []byte(want)) {
+					t.Errorf("error log lacks %q:\n%.600s", want, content)
+				}
+			}
+		})
+	}
+}
+
+func TestErrorLogWithoutContentOfAnUnreadRequestNamesItsSize(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for name, tc := range map[string]struct {
+		read int64
+		want string
+	}{
+		"not read":    {0, "=== REQUEST BODY ===\n[REQUEST BODY CAPTURE INCOMPLETE: consumed 0 of 39 bytes]\n"},
+		"partly read": {20, "=== REQUEST BODY ===\n{\"content_omitted\":true,\"bytes\":20}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logsDir := t.TempDir()
+			logger := logging.NewFileRequestLogger(false, logsDir, "", 10)
+			logger.SetErrorLogsOmitRequestContent(true)
+			router := gin.New()
+			router.Use(RequestLoggingMiddleware(logger))
+			router.POST("/v1/responses", func(c *gin.Context) {
+				_, _ = io.CopyN(io.Discard, c.Request.Body, tc.read)
+				c.JSON(http.StatusBadRequest, gin.H{"error": "rejected"})
+			})
+			body := `{"input":"SECRET SECRET SECRET SECRET"}`
+			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)))
+			paths, _ := filepath.Glob(filepath.Join(logsDir, "*.log"))
+			if len(paths) != 1 {
+				t.Fatalf("logs = %v", paths)
+			}
+			content, errRead := os.ReadFile(paths[0])
+			if errRead != nil {
+				t.Fatal(errRead)
+			}
+			if bytes.Contains(content, []byte("SECRET")) || !bytes.Contains(content, []byte(tc.want)) {
+				t.Fatalf("want %q and no content:\n%s", tc.want, content)
+			}
+		})
 	}
 }
 

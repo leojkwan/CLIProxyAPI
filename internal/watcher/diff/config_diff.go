@@ -104,6 +104,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.ErrorLogsMaxFiles != newCfg.ErrorLogsMaxFiles {
 		changes = append(changes, fmt.Sprintf("error-logs-max-files: %d -> %d", oldCfg.ErrorLogsMaxFiles, newCfg.ErrorLogsMaxFiles))
 	}
+	if oldCfg.ErrorLogsOmitRequestContent != newCfg.ErrorLogsOmitRequestContent {
+		changes = append(changes, fmt.Sprintf("error-logs-omit-request-content: %t -> %t", oldCfg.ErrorLogsOmitRequestContent, newCfg.ErrorLogsOmitRequestContent))
+	}
 	if oldCfg.RequestRetry != newCfg.RequestRetry {
 		changes = append(changes, fmt.Sprintf("request-retry: %d -> %d", oldCfg.RequestRetry, newCfg.RequestRetry))
 	}

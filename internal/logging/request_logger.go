@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -192,6 +193,9 @@ type FileRequestLogger struct {
 	// errorLogsMaxFiles limits the number of error log files retained.
 	errorLogsMaxFiles int
 
+	// errorLogsOmitRequestContent keeps request content out of error-only logs.
+	errorLogsOmitRequestContent atomic.Bool
+
 	homeEnabled bool
 }
 
@@ -237,6 +241,16 @@ func (l *FileRequestLogger) IsEnabled() bool {
 //   - enabled: Whether request logging should be enabled
 func (l *FileRequestLogger) SetEnabled(enabled bool) {
 	l.enabled = enabled
+}
+
+// SetErrorLogsOmitRequestContent controls whether error-only logs leave out request content.
+func (l *FileRequestLogger) SetErrorLogsOmitRequestContent(omit bool) {
+	l.errorLogsOmitRequestContent.Store(omit)
+}
+
+// ErrorLogsOmitRequestContent reports whether error-only logs leave out request content.
+func (l *FileRequestLogger) ErrorLogsOmitRequestContent() bool {
+	return l.errorLogsOmitRequestContent.Load()
 }
 
 // SetErrorLogsMaxFiles updates the maximum number of error log files to retain.

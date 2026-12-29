@@ -191,11 +191,22 @@ type DeferredAPICapture struct {
 	diagnostics          []string
 	diagnosticsTruncated bool
 	closed               bool
+	omitRequestContent   bool
 }
 
 // NewDeferredAPICapture constructs a fresh request-scoped DeferredAPICapture.
 func NewDeferredAPICapture() *DeferredAPICapture {
 	return &DeferredAPICapture{}
+}
+
+// OmitRequestContent keeps only the size of each upstream request body from now on.
+func (c *DeferredAPICapture) OmitRequestContent() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.omitRequestContent = true
 }
 
 // Close marks the capture closed and releases buffered upstream payloads.
@@ -256,6 +267,9 @@ func (c *DeferredAPICapture) RecordRequestRendererFromWriterTo(bodyLen int, body
 		return nil, 0, false
 	}
 	item, bytesUsed, _, ok := c.recordRequestItemFromSource(false, func(remaining int) ([]byte, bool, bool) {
+		if c.omitRequestContent && bodyWriter != nil && bodyLen > 0 {
+			return omittedRequestContent(bodyLen), false, false
+		}
 		return captureBoundedWriterTo(bodyLen, bodyWriter, remaining)
 	}, func(index int, capturedAt time.Time, capturedBody []byte, bodyEmpty, bodyTruncated bool) deferredAPIRequestItem {
 		return deferredAPIRequestItem{renderer: build(index, capturedAt, capturedBody, bodyEmpty, bodyTruncated)}
@@ -350,6 +364,9 @@ func (c *DeferredAPICapture) RecordOrReplacePendingRequestRenderer(body []byte, 
 
 func (c *DeferredAPICapture) recordRequestItemWithReplace(body []byte, replacePending bool, build func(index int, capturedAt time.Time, capturedBody []byte, bodyEmpty, bodyTruncated bool) deferredAPIRequestItem) (deferredAPIRequestItem, int, bool, bool) {
 	return c.recordRequestItemFromSource(replacePending, func(remaining int) ([]byte, bool, bool) {
+		if c.omitRequestContent && len(body) > 0 {
+			return omittedRequestContent(len(body)), false, false
+		}
 		captureLength := len(body)
 		if captureLength > remaining {
 			captureLength = remaining
