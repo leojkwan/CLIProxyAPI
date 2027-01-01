@@ -114,6 +114,12 @@ func (s *Server) UpdateClientsContext(ctx context.Context, cfg *config.Config) b
 		}
 	}
 
+	if s.requestLogger != nil && (oldCfg == nil || oldCfg.ErrorLogsOmitRequestContent != cfg.ErrorLogsOmitRequestContent) {
+		if setter, ok := s.requestLogger.(interface{ SetErrorLogsOmitRequestContent(bool) }); ok {
+			setter.SetErrorLogsOmitRequestContent(cfg.ErrorLogsOmitRequestContent)
+		}
+	}
+
 	if oldCfg == nil || oldCfg.DisableCooling != cfg.DisableCooling {
 		auth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 	}

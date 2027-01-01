@@ -52,6 +52,7 @@ type ResponseWriterWrapper struct {
 	statusCode          int                         // statusCode stores the HTTP status code of the response.
 	headers             map[string][]string         // headers stores the response headers.
 	logOnErrorOnly      bool                        // logOnErrorOnly enables logging only when an error response is detected.
+	omitRequestContent  bool                        // omitRequestContent keeps request content out of an error-only log
 	bodySkippedPrefix   bool                        // bodySkippedPrefix reports whether any non-empty response write occurred before buffering began.
 	deferredAPICapture  *logging.DeferredAPICapture // deferredAPICapture retains bounded upstream request/response attempts for error logs.
 	hijacked            bool                        // hijacked reports whether the underlying connection was hijacked.
@@ -525,12 +526,27 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 			apiResponse = deferredResponse
 		}
 	}
+	websocketTimeline := w.extractWebsocketTimeline(c)
+	apiWebsocketTimeline := w.extractAPIWebsocketTimeline(c)
+	omitContent := forceLog && w.omitRequestContent
+	if omitContent {
+		// Timelines hold the requests of a websocket session, so an error-only log goes without them.
+		cleanupFileBodySources(websocketTimelineSource, apiWebsocketTimelineSource)
+		websocketTimeline, websocketTimelineSource = nil, nil
+		apiWebsocketTimeline, apiWebsocketTimelineSource = nil, nil
+	}
 	if supportsStreamingInput {
 		if w.requestInfo == nil {
 			cleanupFileBodySources(websocketTimelineSource, apiRequestSource, apiResponseSource, apiWebsocketTimelineSource)
 			return nil
 		}
-		requestBody, requestBodyWriter := w.extractRequestBodyOrWriter(c)
+		var requestBody []byte
+		var requestBodyWriter io.WriterTo
+		if omitContent {
+			requestBody = w.summarizeRequestBody(c)
+		} else {
+			requestBody, requestBodyWriter = w.extractRequestBodyOrWriter(c)
+		}
 		return inputLogger.LogRequestInput(logging.NonStreamingLogInput{
 			URL:                        w.requestInfo.URL,
 			Method:                     w.requestInfo.Method,
@@ -540,14 +556,14 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 			StatusCode:                 finalStatusCode,
 			ResponseHeaders:            w.cloneHeaders(),
 			Response:                   w.extractResponseBody(c),
-			WebsocketTimeline:          w.extractWebsocketTimeline(c),
+			WebsocketTimeline:          websocketTimeline,
 			WebsocketTimelineSource:    websocketTimelineSource,
 			APIRequest:                 apiRequest,
 			APIRequestSource:           apiRequestSource,
 			APIRequestWriter:           apiRequestWriter,
 			APIResponse:                apiResponse,
 			APIResponseSource:          apiResponseSource,
-			APIWebsocketTimeline:       w.extractAPIWebsocketTimeline(c),
+			APIWebsocketTimeline:       apiWebsocketTimeline,
 			APIWebsocketTimelineSource: apiWebsocketTimelineSource,
 			APIResponseErrors:          slicesAPIResponseError,
 			Force:                      forceLog,
@@ -556,7 +572,13 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 			APIResponseTimestamp:       w.extractAPIResponseTimestamp(c),
 		})
 	}
-	return w.logRequest(w.extractRequestBody(c), finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), w.extractWebsocketTimeline(c), websocketTimelineSource, apiRequest, apiRequestSource, apiResponse, apiResponseSource, w.extractAPIWebsocketTimeline(c), apiWebsocketTimelineSource, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
+	var requestBody []byte
+	if omitContent {
+		requestBody = w.summarizeRequestBody(c)
+	} else {
+		requestBody = w.extractRequestBody(c)
+	}
+	return w.logRequest(requestBody, finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), websocketTimeline, websocketTimelineSource, apiRequest, apiRequestSource, apiResponse, apiResponseSource, apiWebsocketTimeline, apiWebsocketTimelineSource, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
 }
 
 func (w *ResponseWriterWrapper) cloneHeaders() map[string][]string {
@@ -833,25 +855,40 @@ func (w *ResponseWriterWrapper) extractRequestBodyOrWriter(c *gin.Context) ([]by
 }
 
 func (w *ResponseWriterWrapper) extractRequestBody(c *gin.Context) []byte {
+	body, statusMarker := w.extractRequestBodyAndStatus(c)
+	return appendRequestBodyStatus(body, statusMarker)
+}
+
+// summarizeRequestBody returns the request section of an error log without request content.
+// The capture status only names sizes, so it stays.
+func (w *ResponseWriterWrapper) summarizeRequestBody(c *gin.Context) []byte {
+	body, statusMarker := w.extractRequestBodyAndStatus(c)
+	return appendRequestBodyStatus(logging.SummarizeRequestContent(body), statusMarker)
+}
+
+func (w *ResponseWriterWrapper) extractRequestBodyAndStatus(c *gin.Context) ([]byte, string) {
 	if body := extractBodyOverride(c, requestBodyOverrideContextKey); len(body) > 0 {
-		return body
+		return body, ""
 	}
 	if w.requestInfo == nil {
-		return nil
+		return nil, ""
 	}
 	if len(w.requestInfo.Body) > 0 {
-		return w.requestInfo.Body
+		return w.requestInfo.Body, ""
 	}
 	if w.requestInfo.deferredBodyCapture == nil {
-		return nil
+		return nil, ""
 	}
 	body, statusMarker, errRead := w.requestInfo.deferredBodyCapture.Bytes()
 	if errRead != nil {
 		log.WithError(errRead).Warn("failed to read deferred request body capture")
-		return nil
+		return nil, ""
 	}
 	encoding := requestContentEncoding(w.requestInfo.Headers)
-	body = decodeCapturedRequestBodyForLogWithLimit(body, encoding, maxDeferredErrorRequestBodyBytes)
+	return decodeCapturedRequestBodyForLogWithLimit(body, encoding, maxDeferredErrorRequestBodyBytes), statusMarker
+}
+
+func appendRequestBodyStatus(body []byte, statusMarker string) []byte {
 	if statusMarker == "" {
 		return body
 	}
