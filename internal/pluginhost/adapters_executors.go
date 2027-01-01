@@ -121,6 +121,7 @@ func (h *Host) RegisterExecutors(manager executorManager, modelRegistry modelPro
 	seenCatalogProviders := make(map[string]struct{})
 	nextProviders := make(map[string]struct{})
 	nextModelClients := make(map[string]struct{})
+	nextExecutorStaticModels := make(map[string]map[string][]*registry.ModelInfo)
 	executorRegistrations := make([]executorRegistration, 0)
 	modelClientRegistrations := make([]modelClientRegistration, 0)
 	for _, record := range records {
@@ -156,6 +157,10 @@ func (h *Host) RegisterExecutors(manager executorManager, modelRegistry modelPro
 								models:   selectedModels[record.id],
 							})
 							nextModelClients[clientID] = struct{}{}
+							if nextExecutorStaticModels[record.id] == nil {
+								nextExecutorStaticModels[record.id] = make(map[string][]*registry.ModelInfo)
+							}
+							nextExecutorStaticModels[record.id][provider] = cloneRegistryModels(selectedModels[record.id])
 						}
 					}
 				}
@@ -188,7 +193,7 @@ func (h *Host) RegisterExecutors(manager executorManager, modelRegistry modelPro
 			executorRegistrations = append(executorRegistrations, newExecutorAdapterRegistration(h, record, authID, executor))
 		}
 	}
-	h.commitExecutorState(snap, manager, modelRegistry, providerModels, staticAppendProviderModels, executorRegistrations, nextProviders, modelClientRegistrations, nextModelClients)
+	h.commitExecutorState(snap, manager, modelRegistry, providerModels, staticAppendProviderModels, nextExecutorStaticModels, executorRegistrations, nextProviders, modelClientRegistrations, nextModelClients)
 }
 
 func (h *Host) recordOAuthExecutorProviders(record capabilityRecord) []string {
@@ -227,7 +232,7 @@ func pluginExecutorModelClientID(pluginID, provider string) string {
 	return "plugin:" + pluginID + ":" + provider + ":executor"
 }
 
-func (h *Host) commitExecutorState(snap *Snapshot, manager executorManager, modelRegistry modelRegistry, providerModels, staticAppendProviderModels map[string][]*registry.ModelInfo, registrations []executorRegistration, nextProviders map[string]struct{}, modelClientRegistrations []modelClientRegistration, nextModelClients map[string]struct{}) {
+func (h *Host) commitExecutorState(snap *Snapshot, manager executorManager, modelRegistry modelRegistry, providerModels, staticAppendProviderModels map[string][]*registry.ModelInfo, executorStaticModels map[string]map[string][]*registry.ModelInfo, registrations []executorRegistration, nextProviders map[string]struct{}, modelClientRegistrations []modelClientRegistration, nextModelClients map[string]struct{}) {
 	if h == nil || manager == nil {
 		return
 	}
@@ -245,6 +250,14 @@ func (h *Host) commitExecutorState(snap *Snapshot, manager executorManager, mode
 	h.staticAppendProviderModels = make(map[string][]*registryModelInfo, len(staticAppendProviderModels))
 	for provider, models := range staticAppendProviderModels {
 		h.staticAppendProviderModels[provider] = cloneRegistryModels(models)
+	}
+	h.executorStaticModels = make(map[string]map[string][]*registryModelInfo, len(executorStaticModels))
+	for pluginID, byProvider := range executorStaticModels {
+		copied := make(map[string][]*registryModelInfo, len(byProvider))
+		for provider, models := range byProvider {
+			copied[provider] = cloneRegistryModels(models)
+		}
+		h.executorStaticModels[pluginID] = copied
 	}
 
 	staleProviders := make([]string, 0)
@@ -1252,9 +1265,10 @@ func (a *executorAdapter) executePreparedWithAttribution(ctx context.Context, au
 	if reporter != nil {
 		reporter.SetTranslatedReasoningEffort(prepared.req.Payload, prepared.inputFormat.String())
 		reporter.StartResponseTTFT()
+		ctx = reporter.Upstream.WithContext(ctx)
 	}
 
-	pluginReq := buildExecutorRequestForCall(a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
+	pluginReq := buildExecutorRequestForCall(ctx, a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
 	if auth == nil {
 		if errLocal := a.validateHomeLocalExecutorRequest(ctx, pluginReq); errLocal != nil {
 			return coreexecutor.Response{}, nil, errLocal
@@ -1391,9 +1405,10 @@ func (a *executorAdapter) executeStreamWithAttribution(ctx context.Context, auth
 	if reporter != nil {
 		reporter.SetTranslatedReasoningEffort(prepared.req.Payload, prepared.inputFormat.String())
 		reporter.StartResponseTTFT()
+		streamCtx = reporter.Upstream.WithContext(streamCtx)
 	}
 
-	pluginReq := buildExecutorRequestForCall(a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
+	pluginReq := buildExecutorRequestForCall(streamCtx, a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
 	if auth == nil {
 		if errLocal := a.validateHomeLocalExecutorRequest(ctx, pluginReq); errLocal != nil {
 			return nil, nil, errLocal
@@ -1653,7 +1668,7 @@ func (a *executorAdapter) Refresh(ctx context.Context, auth *coreauth.Auth) (ref
 	if a == nil || a.executor == nil || a.host.isPluginFused(a.pluginID) || !a.host.pluginIdentityCurrent(a.pluginID, a.path, a.version) {
 		return nil, fmt.Errorf("plugin executor %s is unavailable", a.Identifier())
 	}
-	record, authProv := a.host.authProviderCredentialEntryForAuth(auth)
+	record, authProv := a.host.authProviderCredentialEntryForAuth(auth, true)
 	if record == nil || authProv == nil {
 		return auth.Clone(), nil
 	}
@@ -1769,7 +1784,11 @@ func (a *executorAdapter) CountTokens(ctx context.Context, auth *coreauth.Auth, 
 	if errPrepare != nil {
 		return coreexecutor.Response{}, errPrepare
 	}
-	pluginReq := buildExecutorRequestForCall(a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
+	var countTarget usage.UpstreamObserver
+	if a.homeAuthProvider != "" {
+		ctx = countTarget.WithContext(ctx)
+	}
+	pluginReq := buildExecutorRequestForCall(ctx, a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
 	if auth == nil {
 		if errLocal := a.validateHomeLocalExecutorRequest(ctx, pluginReq); errLocal != nil {
 			return coreexecutor.Response{}, errLocal
@@ -1789,7 +1808,11 @@ func (a *executorAdapter) CountTokens(ctx context.Context, auth *coreauth.Auth, 
 			switch clienterror.HTTPStatusFromError(errCountTokens) {
 			case http.StatusUnauthorized, http.StatusTooManyRequests:
 				usageCtx := usage.WithGenerate(ctx, false)
-				a.newUsageReporter(usageCtx, auth, req.Model).PublishFailure(usageCtx, errCountTokens)
+				reporter := a.newUsageReporter(usageCtx, auth, req.Model)
+				if reporter != nil {
+					reporter.Upstream = &countTarget
+					reporter.PublishFailure(usageCtx, errCountTokens)
+				}
 			}
 		}
 		return coreexecutor.Response{}, a.homeLocalExecutorError(ctx, errCountTokens)
@@ -1891,9 +1914,12 @@ func (a *executorAdapter) HttpRequest(ctx context.Context, auth *coreauth.Auth, 
 }
 
 func buildExecutorRequest(host *Host, provider string, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) pluginapi.ExecutorRequest {
-	return buildExecutorRequestForCall(host, provider, auth, req, opts, false)
+	return buildExecutorRequestForCall(context.Background(), host, provider, auth, req, opts, false)
 }
-func buildExecutorRequestForCall(host *Host, provider string, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options, binary bool) pluginapi.ExecutorRequest {
+
+func buildExecutorRequestForCall(ctx context.Context, host *Host, provider string, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options, binary bool) pluginapi.ExecutorRequest {
+	client := host.newHTTPClientWithProxy(auth, opts.ProxyURL, provider)
+	client.upstream = usage.UpstreamObserverFromContext(ctx)
 	return pluginapi.ExecutorRequest{
 		AuthID:          authID(auth),
 		AuthProvider:    authProvider(auth),
@@ -1910,7 +1936,7 @@ func buildExecutorRequestForCall(host *Host, provider string, auth *coreauth.Aut
 		StorageJSON:     storageJSONFromAuth(auth),
 		AuthMetadata:    cloneAnyMap(authMetadata(auth)),
 		AuthAttributes:  authAttributes(auth),
-		HTTPClient:      host.newHTTPClientWithProxy(auth, opts.ProxyURL, provider),
+		HTTPClient:      client,
 	}
 }
 

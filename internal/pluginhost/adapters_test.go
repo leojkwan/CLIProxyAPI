@@ -19,6 +19,7 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	modelmetadata "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/modelcatalog/metadata"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -55,8 +56,8 @@ func TestPluginModelInfoToRegistryModelInfoClonesThinkingAndSlices(t *testing.T)
 		UserDefined: true,
 	}
 
-	got := pluginModelInfoToRegistryModelInfo(model)
-	if !got.SupportsDecisions || !registryModelInfoToPluginModelInfo(got).SupportsDecisions {
+	got := modelmetadata.FromPluginModel(model)
+	if !got.SupportsDecisions || !modelmetadata.ToPluginModel(got).SupportsDecisions {
 		t.Fatal("lost the plugin model's Decisions declaration")
 	}
 	if got.ID != model.ID || got.Object != model.Object || got.Created != model.Created || got.OwnedBy != model.OwnedBy || got.Type != model.Type ||
@@ -5482,9 +5483,9 @@ func TestRegisterModelsStaticModelsRegistrationsMergeAndSharedProviderUnload(t *
 
 func TestPluginThinkingModesAreIndependent(t *testing.T) {
 	support := &pluginapi.ThinkingSupport{Modes: []string{"persistent"}}
-	info := pluginModelInfoToRegistryModelInfo(pluginapi.ModelInfo{Thinking: support})
+	info := modelmetadata.FromPluginModel(pluginapi.ModelInfo{Thinking: support})
 	cloned := cloneRegistryModels([]*registry.ModelInfo{info})[0]
-	back := registryModelInfoToPluginModelInfo(cloned)
+	back := modelmetadata.ToPluginModel(cloned)
 	support.Modes[0] = "changed"
 	for _, modes := range [][]string{info.Thinking.Modes, cloned.Thinking.Modes, back.Thinking.Modes} {
 		if len(modes) != 1 || modes[0] != "persistent" {
